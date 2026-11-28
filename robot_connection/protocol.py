@@ -90,6 +90,7 @@ class IRC5Protocol:
         "GET_VARIABLE",
         "GET_JOINTS",
         "MOVE_JOINTS",
+        "MOVE_PATH",
         "MOVE_PRESET",
         "STOP",
         "DISCONNECT"

@@ -113,7 +113,7 @@ class RobotClient:
             headers={"Content-Type": "application/json"},
             method="POST"
         )
-        http_wait = self.MOTION_TIMEOUT_S + 5.0 if cmd in ("MOVE_JOINTS", "MOVE_PRESET") else max(self.timeout + 2.0, 5.0)
+        http_wait = self.MOTION_TIMEOUT_S + 5.0 if cmd in ("MOVE_JOINTS", "MOVE_PATH", "MOVE_PRESET") else max(self.timeout + 2.0, 5.0)
         try:
             with urllib.request.urlopen(req, timeout=http_wait) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
@@ -215,7 +215,7 @@ class RobotClient:
         msg_id = self._next_id()
         raw_payload = IRC5Protocol.build_request(msg_id, cmd, params)
         wait_limit = timeout_override if timeout_override is not None else (
-            max(self.timeout, self.MOTION_TIMEOUT_S) if cmd in ("MOVE_JOINTS", "MOVE_PRESET") else self.timeout
+            max(self.timeout, self.MOTION_TIMEOUT_S) if cmd in ("MOVE_JOINTS", "MOVE_PATH", "MOVE_PRESET") else self.timeout
         )
 
         t0 = time.time()
@@ -304,6 +304,14 @@ class RobotClient:
             physical_confirmed=physical_confirmed
         )
         return self._send_and_receive("MOVE_JOINTS", validated)
+
+    def move_path(self, points: list, speed: float = 50.0, zone: str = "z10", physical_confirmed: bool = False) -> Dict[str, Any]:
+        validated = self.validator.validate_motion_command(
+            "MOVE_PATH",
+            {"points": points, "speed": speed, "zone": zone},
+            physical_confirmed=physical_confirmed
+        )
+        return self._send_and_receive("MOVE_PATH", validated)
 
     def move_preset(self, preset_name: str, speed: float = 50.0, physical_confirmed: bool = False) -> Dict[str, Any]:
         validated = self.validator.validate_motion_command(

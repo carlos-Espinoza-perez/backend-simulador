@@ -149,6 +149,20 @@ class IRC5MockServer:
             self.current_joints = [round(float(q), 2) for q in target_joints]
             return IRC5Protocol.build_response(msg_id, "OK", data={"state": "COMPLETED", "joints": list(self.current_joints)})
 
+        elif cmd == "MOVE_PATH":
+            points = params.get("points")
+            if not isinstance(points, (list, tuple)) or not points:
+                return IRC5Protocol.build_response(msg_id, "ERROR", error="Parámetro 'points' inválido")
+            for p in points:
+                if not isinstance(p, (list, tuple)) or len(p) != 6:
+                    return IRC5Protocol.build_response(msg_id, "ERROR", error="Cada punto de 'points' requiere 6 ángulos")
+            self.current_joints = [round(float(q), 2) for q in points[-1]]
+            return IRC5Protocol.build_response(
+                msg_id,
+                "OK",
+                data={"state": "COMPLETED", "count": len(points), "joints": list(self.current_joints)},
+            )
+
         elif cmd == "MOVE_PRESET":
             target = str(params.get("target", "")).upper()
             if target not in self.presets:

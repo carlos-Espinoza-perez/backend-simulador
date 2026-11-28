@@ -28,6 +28,8 @@ class SafetyValidator:
 
     VELOCIDAD_MAX_TEST = 100.0
 
+    AUTHORIZED_ZONES: Set[str] = {"fine", "z0", "z1", "z5", "z10", "z20", "z50", "z100"}
+
     AUTHORIZED_PRESETS: Dict[str, List[float]] = {
         "HOME": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         "TEST_DELTA_J1": [10.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -144,9 +146,34 @@ class SafetyValidator:
 
         return val_int
 
+    def _validate_joints_list(self, joints: Any) -> List[float]:
+        if not isinstance(joints, (list, tuple)) or len(joints) != 6:
+            raise SafetyValidationError(f"Se requieren exactamente 6 ángulos articulares. Recibidos: {joints}")
+
+        q_clean = []
+        for i, val in enumerate(joints):
+            try:
+                q_i = float(val)
+            except (ValueError, TypeError):
+                raise SafetyValidationError(f"Eje {i+1}: valor no numérico '{val}'")
+            if not math.isfinite(q_i):
+                raise SafetyValidationError(f"Eje {i+1}: valor no finito ({q_i})")
+
+            lim_min, lim_max = self.LIMITES_IRB140[i]
+            if q_i < lim_min or q_i > lim_max:
+                raise SafetyValidationError(f"Eje {i+1}: {q_i}° excede límites del robot [{lim_min}°, {lim_max}°]")
+
+            if self.mode == "CONNECTED_PHYSICAL":
+                t_min, t_max = self.ENVOLVENTE_TEST_FISICO[i]
+                if q_i < t_min or q_i > t_max:
+                    raise SafetyValidationError(f"Eje {i+1}: {q_i}° excede envolvente segura de laboratorio [{t_min}°, {t_max}°]")
+
+            q_clean.append(round(q_i, 2))
+        return q_clean
+
     def validate_motion_command(self, cmd: str, params: Dict[str, Any], physical_confirmed: bool = False) -> Dict[str, Any]:
         cmd_upper = cmd.upper()
-        if cmd_upper not in ("MOVE_JOINTS", "MOVE_PRESET"):
+        if cmd_upper not in ("MOVE_JOINTS", "MOVE_PATH", "MOVE_PRESET"):
             raise SafetyValidationError(f"Comando de movimiento no reconocido: '{cmd}'")
 
         if self.mode == "CONNECTED_PHYSICAL":
@@ -173,28 +200,17 @@ class SafetyValidator:
                 raise SafetyValidationError(f"Objetivo predefinido no autorizado: '{target}'. Permitidos: {list(self.AUTHORIZED_PRESETS.keys())}")
             return {"target": target, "joints": list(self.AUTHORIZED_PRESETS[target]), "speed": speed_val}
 
-        joints = params.get("joints")
-        if not isinstance(joints, (list, tuple)) or len(joints) != 6:
-            raise SafetyValidationError(f"Se requieren exactamente 6 ángulos articulares. Recibidos: {joints}")
+        if cmd_upper == "MOVE_PATH":
+            points = params.get("points")
+            if not isinstance(points, (list, tuple)) or not (1 <= len(points) <= 30):
+                raise SafetyValidationError("MOVE_PATH requiere entre 1 y 30 puntos articulares.")
+            zone = str(params.get("zone", "z10")).lower()
+            if zone not in self.AUTHORIZED_ZONES:
+                raise SafetyValidationError(f"Zona no permitida: '{zone}'. Permitidas: {sorted(self.AUTHORIZED_ZONES)}")
+            return {
+                "speed": speed_val,
+                "zone": zone,
+                "points": [self._validate_joints_list(p) for p in points],
+            }
 
-        q_clean = []
-        for i, val in enumerate(joints):
-            try:
-                q_i = float(val)
-            except (ValueError, TypeError):
-                raise SafetyValidationError(f"Eje {i+1}: valor no numérico '{val}'")
-            if not math.isfinite(q_i):
-                raise SafetyValidationError(f"Eje {i+1}: valor no finito ({q_i})")
-
-            lim_min, lim_max = self.LIMITES_IRB140[i]
-            if q_i < lim_min or q_i > lim_max:
-                raise SafetyValidationError(f"Eje {i+1}: {q_i}° excede límites del robot [{lim_min}°, {lim_max}°]")
-
-            if self.mode == "CONNECTED_PHYSICAL":
-                t_min, t_max = self.ENVOLVENTE_TEST_FISICO[i]
-                if q_i < t_min or q_i > t_max:
-                    raise SafetyValidationError(f"Eje {i+1}: {q_i}° excede envolvente segura de laboratorio [{t_min}°, {t_max}°]")
-
-            q_clean.append(round(q_i, 2))
-
-        return {"joints": q_clean, "speed": speed_val}
+        return {"joints": self._validate_joints_list(params.get("joints")), "speed": speed_val}

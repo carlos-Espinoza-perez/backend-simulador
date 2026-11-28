@@ -51,14 +51,16 @@ DEFAULT_PROFILES = [
 
 _socketio_instance: SocketIO = None
 _joint_sync_callback = None
+_joint_get_callback = None
 
 def register_ide_socketio(sio: SocketIO):
     global _socketio_instance
     _socketio_instance = sio
 
-def register_joint_sync_callback(cb):
-    global _joint_sync_callback
+def register_joint_sync_callback(cb, get_cb=None):
+    global _joint_sync_callback, _joint_get_callback
     _joint_sync_callback = cb
+    _joint_get_callback = get_cb
 
 shared_robot_client = RobotClient(host="127.0.0.1", port=5001, mode="SIMULATED")
 
@@ -684,6 +686,53 @@ def connection_diagnostics():
         }), 500
 
 
+def _run_blocking(fn):
+    try:
+        from gevent import get_hub
+    except ImportError:
+        return fn()
+    return get_hub().threadpool.spawn(fn).get()
+
+
+def _animar_ruta_visor(points, speed, done_evt):
+    if _joint_sync_callback is None or not isinstance(points, list) or not points:
+        return
+    try:
+        import gevent
+        paso_s = 0.05
+        # Estimacion aproximada de velocidad angular para que el visor acompane al robot fisico
+        deg_s = max(12.0, float(speed) * 0.35)
+        for idx in range(len(points) - 1):
+            if done_evt.is_set():
+                return
+            q0 = [float(x) for x in points[idx]]
+            q1 = [float(x) for x in points[idx + 1]]
+            max_delta = max(abs(b - a) for a, b in zip(q0, q1))
+            n_pasos = max(1, int((max_delta / deg_s) / paso_s))
+            for k in range(1, n_pasos + 1):
+                if done_evt.is_set():
+                    return
+                t = k / n_pasos
+                _joint_sync_callback([a + (b - a) * t for a, b in zip(q0, q1)])
+                gevent.sleep(paso_s)
+    except Exception:
+        pass
+
+
+def _con_animacion(points, speed, fn):
+    done_evt = threading.Event()
+    if _joint_sync_callback is not None and isinstance(points, list) and len(points) >= 2:
+        try:
+            import gevent
+            gevent.spawn(_animar_ruta_visor, points, speed, done_evt)
+        except Exception:
+            pass
+    try:
+        return _run_blocking(fn)
+    finally:
+        done_evt.set()
+
+
 @ide_bp.route("/api/connection/command", methods=["POST"])
 def execute_command():
     session = get_current_session()
@@ -726,15 +775,23 @@ def execute_command():
         elif cmd == "MOVE_JOINTS":
             joints = data.get("joints") if data.get("joints") is not None else data.get("params", {}).get("joints")
             speed = float(data.get("speed") or data.get("params", {}).get("speed", 50.0))
-            res = session.active_robot_client.move_joints(joints, speed=speed, physical_confirmed=physical_confirmed)
+            q_ini = _joint_get_callback() if _joint_get_callback else [0.0] * 6
+            pts = [q_ini, [float(x) for x in joints]] if isinstance(joints, list) and len(joints) == 6 else None
+            res = _con_animacion(pts, speed, lambda: session.active_robot_client.move_joints(joints, speed=speed, physical_confirmed=physical_confirmed))
+        elif cmd == "MOVE_PATH":
+            points = data.get("points") if data.get("points") is not None else data.get("params", {}).get("points")
+            speed = float(data.get("speed") or data.get("params", {}).get("speed", 50.0))
+            zone = str(data.get("zone") or data.get("params", {}).get("zone", "z10"))
+            res = _con_animacion(points, speed, lambda: session.active_robot_client.move_path(points, speed=speed, zone=zone, physical_confirmed=physical_confirmed))
         elif cmd == "MOVE_PRESET":
             target = data.get("target") or data.get("name") or data.get("params", {}).get("target", "HOME")
             speed = float(data.get("speed") or data.get("params", {}).get("speed", 50.0))
-            res = session.active_robot_client.move_preset(target, speed=speed, physical_confirmed=physical_confirmed)
-            if res.get("success") and _joint_sync_callback is not None:
-                preset_q = session.active_robot_client.validator.AUTHORIZED_PRESETS.get(str(target).upper())
-                if preset_q:
-                    _joint_sync_callback(list(preset_q))
+            q_ini = _joint_get_callback() if _joint_get_callback else [0.0] * 6
+            preset_q = session.active_robot_client.validator.AUTHORIZED_PRESETS.get(str(target).upper())
+            pts = [q_ini, list(preset_q)] if preset_q else None
+            res = _con_animacion(pts, 100.0, lambda: session.active_robot_client.move_preset(target, speed=speed, physical_confirmed=physical_confirmed))
+            if res.get("success") and _joint_sync_callback is not None and preset_q:
+                _joint_sync_callback(list(preset_q))
         else:
             return jsonify({"success": False, "error": f"Comando no reconocido: {cmd}"}), 400
 

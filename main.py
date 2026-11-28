@@ -214,8 +214,9 @@ def _sync_desde_irc5(q):
             "posicion": est["posicion"],
             "orientacion": est["orientacion"]
         })
+        socketio.sleep(0)
 
-register_joint_sync_callback(_sync_desde_irc5)
+register_joint_sync_callback(_sync_desde_irc5, lambda: list(estado_robot["angulos"]))
 
 @app.route('/health', methods=['GET'])
 def health():

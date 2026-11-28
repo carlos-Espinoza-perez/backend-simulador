@@ -127,7 +127,7 @@ MODULE IRC5_TcpServer
 
                 rx_count := rx_count + 1;
                 LogRx hdr, n_bytes;
-                ProcessFrame hdr, body;
+                ProcessFrame rx_raw, n_bytes, hdr, body;
             ENDIF
         ENDWHILE
     ERROR
@@ -142,7 +142,7 @@ MODULE IRC5_TcpServer
         ENDIF
     ENDPROC
 
-    LOCAL PROC ProcessFrame(string hdr, string body)
+    LOCAL PROC ProcessFrame(VAR rawbytes rx_raw, num n_bytes, string hdr, string body)
         VAR num msg_id := 0;
         VAR num p_id := 0;
 
@@ -191,6 +191,10 @@ MODULE IRC5_TcpServer
         ELSEIF Contains(hdr, """cmd"":""MOVE_JOINTS""") THEN
             last_cmd := "MOVE_JOINTS";
             HandleMoveJoints body, msg_id;
+
+        ELSEIF Contains(hdr, """cmd"":""MOVE_PATH""") THEN
+            last_cmd := "MOVE_PATH";
+            HandleMovePath rx_raw, n_bytes, msg_id;
 
         ELSEIF Contains(hdr, """cmd"":""MOVE_PRESET""") THEN
             last_cmd := "MOVE_PRESET";
@@ -383,6 +387,196 @@ MODULE IRC5_TcpServer
         LogTP "ERR MoveAbsJ errno=" + NumToStr(last_errno, 0);
         LogDiag "ERR";
         SendError msg_id, "FALLO_EJECUCION_MOVIMIENTO";
+        RETURN;
+    ENDPROC
+
+    LOCAL FUNC speeddata ParseSpeed(string s, INOUT string spd_name)
+        VAR num p_spd := 0;
+        VAR num spd_val := 50;
+
+        spd_name := "v50";
+        p_spd := StrMatch(s, 1, """speed"":");
+        IF p_spd <= StrLen(s) THEN
+            spd_val := ExtractFloat(s, p_spd + 8);
+            IF spd_val <= 50 THEN
+                spd_name := "v50";
+                RETURN v50;
+            ELSEIF spd_val <= 100 THEN
+                spd_name := "v100";
+                RETURN v100;
+            ELSEIF spd_val <= 200 THEN
+                spd_name := "v200";
+                RETURN v200;
+            ELSEIF spd_val <= 500 THEN
+                spd_name := "v500";
+                RETURN v500;
+            ELSE
+                spd_name := "v1000";
+                RETURN v1000;
+            ENDIF
+        ENDIF
+        RETURN v50;
+    ENDFUNC
+
+    LOCAL FUNC zonedata ParseZone(string s, INOUT string zn_name)
+        IF Contains(s, """zone"":""fine""") THEN
+            zn_name := "fine";
+            RETURN fine;
+        ELSEIF Contains(s, """zone"":""z0""") THEN
+            zn_name := "z0";
+            RETURN z0;
+        ELSEIF Contains(s, """zone"":""z1""") THEN
+            zn_name := "z1";
+            RETURN z1;
+        ELSEIF Contains(s, """zone"":""z5""") THEN
+            zn_name := "z5";
+            RETURN z5;
+        ELSEIF Contains(s, """zone"":""z20""") THEN
+            zn_name := "z20";
+            RETURN z20;
+        ELSEIF Contains(s, """zone"":""z50""") THEN
+            zn_name := "z50";
+            RETURN z50;
+        ELSEIF Contains(s, """zone"":""z100""") THEN
+            zn_name := "z100";
+            RETURN z100;
+        ENDIF
+        zn_name := "z10";
+        RETURN z10;
+    ENDFUNC
+
+    ! Lee "points" en ventanas de 80 bytes desde rx_raw para enlazar MoveAbsJ con zona
+    LOCAL PROC HandleMovePath(VAR rawbytes rx_raw, num n_bytes, num msg_id)
+        VAR jointtarget pts{30};
+        VAR num n_pts := 0;
+        VAR speeddata spd;
+        VAR zonedata zn;
+        VAR string spd_name := "v50";
+        VAR string zn_name := "z10";
+        VAR string hdr_raw := "";
+        VAR string win := "";
+        VAR num p_params := 0;
+        VAR num p_pts := 0;
+        VAR num pos := 1;
+        VAR num len_w := 0;
+        VAR num p_open := 0;
+        VAR num p_close := 0;
+        VAR num p_curr := 0;
+        VAR num q1 := 0;
+        VAR num q2 := 0;
+        VAR num q3 := 0;
+        VAR num q4 := 0;
+        VAR num q5 := 0;
+        VAR num q6 := 0;
+        VAR num i := 0;
+
+        len_w := n_bytes;
+        IF len_w > 80 THEN len_w := 80; ENDIF
+        UnpackRawBytes rx_raw, 1, hdr_raw \ASCII:=len_w;
+        p_params := StrMatch(hdr_raw, 1, """params""");
+        IF p_params > StrLen(hdr_raw) OR p_params > n_bytes THEN
+            SendError msg_id, "PARAMETROS_FALTANTES";
+            RETURN;
+        ENDIF
+
+        len_w := n_bytes - p_params + 1;
+        IF len_w > 80 THEN len_w := 80; ENDIF
+        UnpackRawBytes rx_raw, p_params, win \ASCII:=len_w;
+
+        spd := ParseSpeed(win, spd_name);
+        zn := ParseZone(win, zn_name);
+        p_pts := StrMatch(win, 1, """points"":[");
+        IF p_pts > StrLen(win) THEN
+            SendError msg_id, "PARAMETRO_POINTS_FALTANTE";
+            RETURN;
+        ENDIF
+
+        pos := p_params + p_pts + 9;
+        WHILE pos <= n_bytes AND n_pts < 30 DO
+            len_w := n_bytes - pos + 1;
+            IF len_w > 80 THEN len_w := 80; ENDIF
+            IF len_w < 1 THEN
+                pos := n_bytes + 1;
+            ELSE
+                UnpackRawBytes rx_raw, pos, win \ASCII:=len_w;
+                IF StrPart(win, 1, 1) = "]" THEN
+                    pos := n_bytes + 1;
+                ELSE
+                    p_open := StrMatch(win, 1, "[");
+                    IF p_open > StrLen(win) THEN
+                        pos := n_bytes + 1;
+                    ELSE
+                        pos := pos + p_open;
+                        len_w := n_bytes - pos + 1;
+                        IF len_w > 80 THEN len_w := 80; ENDIF
+                        IF len_w < 11 THEN
+                            SendError msg_id, "ERROR_PARSE_PATH";
+                            RETURN;
+                        ENDIF
+                        UnpackRawBytes rx_raw, pos, win \ASCII:=len_w;
+                        p_close := StrMatch(win, 1, "]");
+                        IF p_close > StrLen(win) THEN
+                            SendError msg_id, "ERROR_PARSE_PATH";
+                            RETURN;
+                        ENDIF
+
+                        p_curr := 1;
+                        q1 := ExtractFloat(win, p_curr);
+                        p_curr := NextComma(win, p_curr);
+                        IF p_curr = 0 THEN SendError msg_id, "ERROR_PARSE_Q2"; RETURN; ENDIF
+                        q2 := ExtractFloat(win, p_curr);
+                        p_curr := NextComma(win, p_curr);
+                        IF p_curr = 0 THEN SendError msg_id, "ERROR_PARSE_Q3"; RETURN; ENDIF
+                        q3 := ExtractFloat(win, p_curr);
+                        p_curr := NextComma(win, p_curr);
+                        IF p_curr = 0 THEN SendError msg_id, "ERROR_PARSE_Q4"; RETURN; ENDIF
+                        q4 := ExtractFloat(win, p_curr);
+                        p_curr := NextComma(win, p_curr);
+                        IF p_curr = 0 THEN SendError msg_id, "ERROR_PARSE_Q5"; RETURN; ENDIF
+                        q5 := ExtractFloat(win, p_curr);
+                        p_curr := NextComma(win, p_curr);
+                        IF p_curr = 0 THEN SendError msg_id, "ERROR_PARSE_Q6"; RETURN; ENDIF
+                        q6 := ExtractFloat(win, p_curr);
+
+                        IF q1 < -180 OR q1 > 180 OR q2 < -90 OR q2 > 110 OR q3 < -230 OR q3 > 50 OR q4 < -200 OR q4 > 200 OR q5 < -115 OR q5 > 115 OR q6 < -400 OR q6 > 400 THEN
+                            SendError msg_id, "LIMITES_ARTICULARES_EXCEDIDOS";
+                            RETURN;
+                        ENDIF
+
+                        n_pts := n_pts + 1;
+                        pts{n_pts} := [[q1, q2, q3, q4, q5, q6], [9E+9, 9E+9, 9E+9, 9E+9, 9E+9, 9E+9]];
+                        pos := pos + p_close;
+                    ENDIF
+                ENDIF
+            ENDIF
+        ENDWHILE
+
+        IF n_pts = 0 THEN
+            SendError msg_id, "PATH_VACIO";
+            RETURN;
+        ENDIF
+
+        LogTP "EXE MovePath " + NumToStr(n_pts, 0) + " pts " + spd_name + " " + zn_name;
+        FOR i FROM 1 TO n_pts DO
+            IF i < n_pts THEN
+                MoveAbsJ pts{i}, spd, zn, tool0;
+            ELSE
+                MoveAbsJ pts{i}, spd, fine, tool0;
+            ENDIF
+        ENDFOR
+        cycle_counter := cycle_counter + 1;
+
+        SocketSend client_socket \Str:=("{""id"":" + NumToStr(msg_id, 0) + ",""status"":""OK"",");
+        SocketSend client_socket \Str:=("""data"":{""state"":""COMPLETED"",""count"":" + NumToStr(n_pts, 0) + ",");
+        SocketSend client_socket \Str:=("""joints"":[" + NumToStr(q1, 2) + "," + NumToStr(q2, 2) + "," + NumToStr(q3, 2) + ",");
+        SocketSend client_socket \Str:=(NumToStr(q4, 2) + "," + NumToStr(q5, 2) + "," + NumToStr(q6, 2) + "]},""error"":null}\0A");
+        LogTx msg_id, "OK PATH pts=" + NumToStr(n_pts, 0);
+    ERROR
+        last_errno := ERRNO;
+        last_err_msg := "MOVE_PATH_ERRNO_" + NumToStr(last_errno, 0);
+        LogTP "ERR MovePath errno=" + NumToStr(last_errno, 0);
+        LogDiag "ERR";
+        SendError msg_id, "FALLO_EJECUCION_PATH";
         RETURN;
     ENDPROC
 
