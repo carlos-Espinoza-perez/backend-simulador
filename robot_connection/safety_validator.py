@@ -54,7 +54,8 @@ class SafetyValidator:
         "do_indicador_verde",
         "do_indicador_rojo",
         "do_indicador_amarillo",
-        "do1", "do2", "do3", "do4", "do5", "do6", "do7", "do8"
+        "do1", "do2", "do3", "do4", "do5", "do6", "do7", "do8",
+        "DQ0", "DQ1", "DQ2"
     }
 
     BLOCKED_SIGNALS: Set[str] = {
@@ -103,9 +104,9 @@ class SafetyValidator:
 
     def update_allowed_signals(self, allowed_di: Optional[Set[str]] = None, allowed_do: Optional[Set[str]] = None) -> None:
         if allowed_di is not None:
-            self.allowed_di = set(allowed_di)
+            self.allowed_di = set(self.DEFAULT_ALLOWED_DI) | set(allowed_di)
         if allowed_do is not None:
-            self.allowed_do = set(allowed_do)
+            self.allowed_do = set(self.DEFAULT_ALLOWED_DO) | set(allowed_do)
 
     def validate_signal_name(self, name: str) -> None:
         if not name or not isinstance(name, str):

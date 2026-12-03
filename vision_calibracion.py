@@ -20,11 +20,13 @@ from calibracion_coordenadas import (
     MODO_FISICA,
     obtener_geometria_defecto,
     calcular_esquinas_marcador_mm,
+    reconstruir_cuadrilatero_mm,
     validar_geometria_placa,
     calcular_homografia_mesa,
     transformar_punto_a_mesa,
     transformar_punto_a_imagen,
 )
+from clasificador_celda import clasificador_celda
 
 try:
     import gevent
@@ -52,10 +54,508 @@ DICCIONARIOS_ARUCO = {
 
 IDS_PLACA_ESPERADOS = [0, 1, 2, 3]
 VENTANA_HISTORIAL = 45
+MESA_ROBOT_DEFECTO = {"distancia_x_mm": 300.0, "desfase_y_mm": 0.0, "altura_z_mm": 122.0}
 ARCHIVO_CALIBRACION = os.path.join(os.path.dirname(__file__), "calibracion_vision.json")
+MODELOS_VISION_DIR = os.path.join(os.path.dirname(__file__), "modelos_vision")
 _DETECTORES_CACHE = {}
+_MODELOS_YOLO_CACHE = {}
 
 CRITERIO_SUBPIX = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.03)
+
+
+def listar_modelos_vision():
+    modelos = [
+        {"id": "clasificador_celda_clip", "nombre": "Clasificador Celda (Fondo + CLIP)", "tipo": "clip"},
+        {"id": "ninguno", "nombre": "Solo cámara (sin modelo)", "tipo": "ninguno"},
+        {"id": "aruco", "nombre": "Marcadores ArUco (OpenCV)", "tipo": "aruco"},
+    ]
+    if os.path.isdir(MODELOS_VISION_DIR):
+        for nombre in sorted(os.listdir(MODELOS_VISION_DIR)):
+            if nombre.lower().endswith((".pt", ".onnx")):
+                modelos.append({
+                    "id": nombre,
+                    "nombre": nombre,
+                    "tipo": "yolo",
+                    "ruta": os.path.join(MODELOS_VISION_DIR, nombre),
+                })
+    return modelos
+
+
+def _obtener_modelo_yolo(ruta):
+    if ruta not in _MODELOS_YOLO_CACHE:
+        if "world" in os.path.basename(ruta).lower():
+            from ultralytics import YOLOWorld
+            modelo = YOLOWorld(ruta)
+            modelo.set_classes([
+                "cardboard box",
+                "juice box",
+                "milk carton",
+                "paper cup",
+                "notebook",
+                "book",
+                "cardboard tube",
+                "plastic bottle",
+                "plastic cup",
+                "plastic cap",
+                "ballpoint pen",
+                "marker pen",
+                "highlighter",
+                "glue stick",
+                "glue bottle",
+                "plastic ruler",
+                "plastic container",
+                "plastic bag",
+                "metal can",
+                "soda can",
+                "scissors",
+                "keys",
+                "stapler",
+                "metal sharpener",
+                "metal spoon",
+                "coin",
+                "eraser",
+                "wooden pencil",
+                "computer mouse",
+                "smartphone",
+                "eyeglasses",
+                "watch",
+                "headphones",
+            ])
+            _MODELOS_YOLO_CACHE[ruta] = modelo
+        else:
+            from ultralytics import YOLO
+            _MODELOS_YOLO_CACHE[ruta] = YOLO(ruta)
+    return _MODELOS_YOLO_CACHE[ruta]
+
+
+_MAPEO_CLASES = {
+    "cardboard box": "Carton",
+    "juice box": "Carton",
+    "milk carton": "Carton",
+    "paper cup": "Carton",
+    "notebook": "Carton",
+    "book": "Carton",
+    "cardboard tube": "Carton",
+    "carton": "Carton",
+    "cardboard": "Carton",
+    "corrugated": "Carton",
+    "paper": "Carton",
+    "plastic bottle": "Plastico",
+    "plastic cup": "Plastico",
+    "plastic cap": "Plastico",
+    "ballpoint pen": "Plastico",
+    "marker pen": "Plastico",
+    "highlighter": "Plastico",
+    "glue stick": "Plastico",
+    "glue bottle": "Plastico",
+    "plastic ruler": "Plastico",
+    "plastic container": "Plastico",
+    "plastic bag": "Plastico",
+    "plastico": "Plastico",
+    "plastic": "Plastico",
+    "pet": "Plastico",
+    "bottle": "Plastico",
+    "marker": "Plastico",
+    "glue": "Plastico",
+    "ruler": "Plastico",
+    "metal can": "Metal",
+    "soda can": "Metal",
+    "scissors": "Metal",
+    "keys": "Metal",
+    "stapler": "Metal",
+    "metal sharpener": "Metal",
+    "metal spoon": "Metal",
+    "coin": "Metal",
+    "metal": "Metal",
+    "aluminum": "Metal",
+    "tin": "Metal",
+    "lata": "Metal",
+    "sharpener": "Metal",
+    "spoon": "Metal",
+    "eraser": "Otros",
+    "wooden pencil": "Otros",
+    "pencil": "Otros",
+    "computer mouse": "Otros",
+    "mouse": "Otros",
+    "smartphone": "Otros",
+    "eyeglasses": "Otros",
+    "watch": "Otros",
+    "headphones": "Otros",
+}
+
+_COLORES_CLASE_BGR = {
+    "Carton": (0, 165, 255),
+    "Plastico": (255, 200, 0),
+    "Metal": (0, 220, 120),
+    "Otros": (247, 85, 168),
+}
+
+
+def _normalizar_clase_material(nombre_raw):
+    clave = str(nombre_raw).strip().lower()
+    if clave in _MAPEO_CLASES:
+        return _MAPEO_CLASES[clave]
+    for k, destino in _MAPEO_CLASES.items():
+        if k in clave:
+            return destino
+    return None
+
+
+def _dibujar_detecciones_yolo(frame_bgr, detecciones):
+    frame_anotado = frame_bgr.copy()
+    for det in detecciones:
+        x1, y1, x2, y2 = [int(v) for v in det["bbox_px"]]
+        cx, cy = [int(v) for v in det["centro_px"]]
+        etiqueta = det["clase"]
+        conf = det["confianza"]
+        texto = f"{etiqueta} {conf:.2f}"
+        if "centro_mm" in det:
+            mx, my = det["centro_mm"]
+            ang_txt = f" {det['angulo_mesa_deg']:.0f}deg" if "angulo_mesa_deg" in det else ""
+            texto += f" ({mx:.0f},{my:.0f}mm{ang_txt})"
+        color = _COLORES_CLASE_BGR.get(etiqueta, (0, 220, 120))
+        cv2.rectangle(frame_anotado, (x1, y1), (x2, y2), color, 2)
+        cv2.circle(frame_anotado, (cx, cy), 4, color, -1)
+        if "angulo_mesa_deg" in det:
+            rad = np.deg2rad(float(det["angulo_mesa_deg"]))
+            largo = max(14, int(min(x2 - x1, y2 - y1) * 0.4))
+            dx, dy = int(np.cos(rad) * largo), int(np.sin(rad) * largo)
+            cv2.line(frame_anotado, (cx - dx, cy - dy), (cx + dx, cy + dy), color, 2, cv2.LINE_AA)
+        cv2.putText(
+            frame_anotado,
+            texto,
+            (x1, max(y1 - 8, 16)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            color,
+            2,
+            cv2.LINE_AA,
+        )
+    return frame_anotado
+
+
+def _tamano_bbox_mm(x1, y1, x2, y2, calibracion):
+    cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+    p_izq = transformar_punto_a_mesa(x1, cy, calibracion)["punto_mesa_mm"]
+    p_der = transformar_punto_a_mesa(x2, cy, calibracion)["punto_mesa_mm"]
+    p_arr = transformar_punto_a_mesa(cx, y1, calibracion)["punto_mesa_mm"]
+    p_aba = transformar_punto_a_mesa(cx, y2, calibracion)["punto_mesa_mm"]
+    ancho_mm = float(np.hypot(p_der[0] - p_izq[0], p_der[1] - p_izq[1]))
+    largo_mm = float(np.hypot(p_aba[0] - p_arr[0], p_aba[1] - p_arr[1]))
+    radio_mm = float(np.clip(0.5 * np.sqrt(max(ancho_mm * largo_mm, 1.0)), 10.0, 75.0))
+    return [round(ancho_mm, 1), round(largo_mm, 1)], round(radio_mm, 1)
+
+
+def _angulo_rect_mesa_deg(pts_px, calibracion):
+    pts_mm = [transformar_punto_a_mesa(float(p[0]), float(p[1]), calibracion)["punto_mesa_mm"] for p in pts_px]
+    dx1, dy1 = pts_mm[1][0] - pts_mm[0][0], pts_mm[1][1] - pts_mm[0][1]
+    dx2, dy2 = pts_mm[2][0] - pts_mm[1][0], pts_mm[2][1] - pts_mm[1][1]
+    dx, dy = (dx1, dy1) if (dx1 * dx1 + dy1 * dy1) >= (dx2 * dx2 + dy2 * dy2) else (dx2, dy2)
+    ang = float(np.degrees(np.arctan2(dy, dx)))
+    while ang > 90.0:
+        ang -= 180.0
+    while ang <= -90.0:
+        ang += 180.0
+    return round(ang, 1)
+
+
+def _angulo_roi_mesa_deg(frame_bgr, x1, y1, x2, y2, calibracion):
+    h_img, w_img = frame_bgr.shape[:2]
+    ix1, iy1 = max(0, int(x1)), max(0, int(y1))
+    ix2, iy2 = min(w_img, int(x2)), min(h_img, int(y2))
+    if ix2 - ix1 < 12 or iy2 - iy1 < 12:
+        return 0.0
+    roi = frame_bgr[iy1:iy2, ix1:ix2]
+    gris = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gris, (5, 5), 0)
+    _, th = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    cnts, _ = cv2.findContours(th, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return 0.0
+    mayor = max(cnts, key=cv2.contourArea)
+    if cv2.contourArea(mayor) < 150:
+        return 0.0
+    rect = cv2.minAreaRect(mayor)
+    box = cv2.boxPoints(rect) + np.array([ix1, iy1], dtype=np.float32)
+    return _angulo_rect_mesa_deg(box, calibracion)
+
+
+def _ejecutar_yolo(frame_bgr, ruta_modelo, calibracion=None):
+    modelo = _obtener_modelo_yolo(ruta_modelo)
+    resultados = modelo(
+        frame_bgr,
+        verbose=False,
+        conf=0.36,
+        iou=0.45,
+        agnostic_nms=True,
+        imgsz=480,
+    )
+    detecciones = []
+    cal_valida = bool(calibracion and calibracion.get("valida") and calibracion.get("homografia_px_a_mm"))
+
+    for res in resultados:
+        nombres = res.names or {}
+        for box in res.boxes:
+            x1, y1, x2, y2 = [float(v) for v in box.xyxy[0].tolist()]
+            conf = float(box.conf[0].item())
+            cls_id = int(box.cls[0].item())
+            etiqueta_raw = str(nombres.get(cls_id, cls_id))
+            etiqueta = _normalizar_clase_material(etiqueta_raw)
+            if etiqueta is None:
+                continue
+
+            cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+            det = {
+                "clase": etiqueta,
+                "clase_original": etiqueta_raw,
+                "confianza": round(conf, 3),
+                "bbox_px": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                "centro_px": [round(cx, 1), round(cy, 1)],
+            }
+            if cal_valida:
+                try:
+                    res_mm = transformar_punto_a_mesa(cx, cy, calibracion)
+                    det["centro_mm"] = res_mm["punto_mesa_mm"]
+                    tamano_mm, radio_mm = _tamano_bbox_mm(x1, y1, x2, y2, calibracion)
+                    det["tamano_mm"] = tamano_mm
+                    det["radio_mm"] = radio_mm
+                    det["angulo_mesa_deg"] = _angulo_roi_mesa_deg(frame_bgr, x1, y1, x2, y2, calibracion)
+                except Exception:
+                    pass
+            detecciones.append(det)
+
+    return _dibujar_detecciones_yolo(frame_bgr, detecciones), detecciones
+
+
+def _detectar_otros_en_area(frame_bgr, detecciones_yolo, geometria, calibracion):
+    if not calibracion or not calibracion.get("valida") or not geometria:
+        return []
+    dims = geometria.get("dimensiones_mm") or {}
+    ancho_mm = float(dims.get("ancho", 0.0))
+    alto_mm = float(dims.get("alto", 0.0))
+    if ancho_mm <= 0.0 or alto_mm <= 0.0:
+        return []
+
+    zonas_geo = geometria.get("zonas_preparacion") or []
+    zona_clasif = next((z for z in zonas_geo if z.get("id") == "clasificacion" and len(z.get("poligono_mm") or []) >= 3), None)
+    if zona_clasif is not None:
+        pol = zona_clasif["poligono_mm"]
+        cx_p = sum(float(p[0]) for p in pol) / len(pol)
+        cy_p = sum(float(p[1]) for p in pol) / len(pol)
+        esquinas_mm = [[cx_p + 0.96 * (float(p[0]) - cx_p), cy_p + 0.96 * (float(p[1]) - cy_p)] for p in pol]
+    else:
+        esquinas_mm = [[5.0, 5.0], [ancho_mm - 5.0, 5.0], [ancho_mm - 5.0, alto_mm - 5.0], [5.0, alto_mm - 5.0]]
+    pts_area = []
+    for pt in esquinas_mm:
+        try:
+            pts_area.append(transformar_punto_a_imagen(pt[0], pt[1], calibracion)["punto_px"])
+        except Exception:
+            return []
+
+    h_img, w_img = frame_bgr.shape[:2]
+    mask = np.zeros((h_img, w_img), dtype=np.uint8)
+    cv2.fillPoly(mask, [np.asarray(pts_area, dtype=np.int32).reshape((-1, 1, 2))], 255)
+
+    # Excluye marcadores ArUco y sus etiquetas impresas debajo
+    marcadores = geometria.get("marcadores") or []
+    for m in marcadores:
+        mcx, mcy = m.get("centro_mm", [0.0, 0.0])
+        half = float(m.get("tamano_mm", 45.0)) * 0.5 + 8.0
+        rect_mm = [
+            [mcx - half, mcy - half],
+            [mcx + half, mcy - half],
+            [mcx + half, mcy + half + 10.0],
+            [mcx - half, mcy + half + 10.0],
+        ]
+        pts_m = []
+        for pt in rect_mm:
+            try:
+                pts_m.append(transformar_punto_a_imagen(pt[0], pt[1], calibracion)["punto_px"])
+            except Exception:
+                pts_m = []
+                break
+        if len(pts_m) == 4:
+            cv2.fillPoly(mask, [np.asarray(pts_m, dtype=np.int32).reshape((-1, 1, 2))], 0)
+
+    gris = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gris, (5, 5), 0)
+    th_oscura = cv2.adaptiveThreshold(blur, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 45, 14)
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    # Umbral alto de saturacion para ignorar el tinte de iluminacion sobre el papel blanco
+    th_color = cv2.inRange(hsv[:, :, 1], 75, 255)
+    th = cv2.bitwise_or(th_oscura, th_color)
+    th = cv2.bitwise_and(th, mask)
+    th = cv2.morphologyEx(th, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
+
+    area_mask = max(int(cv2.countNonZero(mask)), 1)
+    cnts, _ = cv2.findContours(th, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cajas = []
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < 350 or area > area_mask * 0.65:
+            continue
+        x, y, bw, bh = cv2.boundingRect(c)
+        cajas.append([x, y, x + bw, y + bh])
+
+    # Fusiona fragmentos cercanos de un mismo objeto multicolor
+    gap = 10
+    fusionado = True
+    while fusionado and len(cajas) > 1:
+        fusionado = False
+        nuevas = []
+        usadas = [False] * len(cajas)
+        for i in range(len(cajas)):
+            if usadas[i]:
+                continue
+            ax1, ay1, ax2, ay2 = cajas[i]
+            for j in range(i + 1, len(cajas)):
+                if usadas[j]:
+                    continue
+                bx1, by1, bx2, by2 = cajas[j]
+                if not (ax2 + gap < bx1 or bx2 + gap < ax1 or ay2 + gap < by1 or by2 + gap < ay1):
+                    ax1, ay1 = min(ax1, bx1), min(ay1, by1)
+                    ax2, ay2 = max(ax2, bx2), max(ay2, by2)
+                    usadas[j] = True
+                    fusionado = True
+            usadas[i] = True
+            nuevas.append([ax1, ay1, ax2, ay2])
+        cajas = nuevas
+
+    otros = []
+    for x1, y1, x2, y2 in cajas:
+        bw, bh = x2 - x1, y2 - y1
+        if bw * bh > area_mask * 0.70:
+            continue
+        cx, cy = x1 + bw * 0.5, y1 + bh * 0.5
+
+        cubierto = False
+        for d in detecciones_yolo:
+            bx1, by1, bx2, by2 = d["bbox_px"]
+            if (bx1 - 15) <= cx <= (bx2 + 15) and (by1 - 15) <= cy <= (by2 + 15):
+                cubierto = True
+                break
+        if cubierto:
+            continue
+
+        try:
+            res_mm = transformar_punto_a_mesa(cx, cy, calibracion)
+            mx, my = res_mm["punto_mesa_mm"]
+            tamano_mm, radio_mm = _tamano_bbox_mm(float(x1), float(y1), float(x2), float(y2), calibracion)
+            roi_th = th[int(y1):int(y2), int(x1):int(x2)]
+            pts_nz = cv2.findNonZero(roi_th)
+            if pts_nz is not None and len(pts_nz) >= 5:
+                rect = cv2.minAreaRect(pts_nz)
+                box = cv2.boxPoints(rect) + np.array([x1, y1], dtype=np.float32)
+                angulo_mesa_deg = _angulo_rect_mesa_deg(box, calibracion)
+            else:
+                angulo_mesa_deg = 0.0
+        except Exception:
+            continue
+
+        otros.append({
+            "clase": "Otros",
+            "clase_original": "no_reconocido",
+            "confianza": 1.0,
+            "bbox_px": [round(float(x1), 1), round(float(y1), 1), round(float(x2), 1), round(float(y2), 1)],
+            "centro_px": [round(float(cx), 1), round(float(cy), 1)],
+            "centro_mm": [mx, my],
+            "tamano_mm": tamano_mm,
+            "radio_mm": radio_mm,
+            "angulo_mesa_deg": angulo_mesa_deg,
+        })
+
+    return otros
+
+
+def _hex_a_bgr(color_hex, defecto=(56, 189, 248)):
+    if not isinstance(color_hex, str):
+        return defecto
+    h = color_hex.lstrip("#")
+    if len(h) != 6:
+        return defecto
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return (b, g, r)
+    except ValueError:
+        return defecto
+
+
+def _dibujar_zonas_deposito(frame_bgr, geometria, calibracion=None):
+    zonas = (geometria or {}).get("zonas_preparacion") or []
+    if not zonas:
+        return frame_bgr
+
+    cal_valida = bool(calibracion and calibracion.get("valida") and calibracion.get("homografia_mm_a_px"))
+    overlay = frame_bgr.copy()
+    dibujo = False
+
+    for z in zonas:
+        pts_px = None
+        if cal_valida and z.get("poligono_mm"):
+            pts_tmp = []
+            for pt in z["poligono_mm"]:
+                try:
+                    res = transformar_punto_a_imagen(float(pt[0]), float(pt[1]), calibracion)
+                    pts_tmp.append(res["punto_px"])
+                except Exception:
+                    pts_tmp = []
+                    break
+            if len(pts_tmp) >= 3:
+                pts_px = pts_tmp
+        if pts_px is None and z.get("poligono_px") and len(z["poligono_px"]) >= 3:
+            pts_px = z["poligono_px"]
+        if not pts_px:
+            continue
+
+        arr = np.asarray(pts_px, dtype=np.int32).reshape((-1, 1, 2))
+        color = _hex_a_bgr(z.get("color"))
+        cv2.fillPoly(overlay, [arr], color)
+        dibujo = True
+
+    out = cv2.addWeighted(overlay, 0.16, frame_bgr, 0.84, 0) if dibujo else frame_bgr.copy()
+
+    for z in zonas:
+        pts_px = None
+        if cal_valida and z.get("poligono_mm"):
+            pts_tmp = []
+            for pt in z["poligono_mm"]:
+                try:
+                    res = transformar_punto_a_imagen(float(pt[0]), float(pt[1]), calibracion)
+                    pts_tmp.append(res["punto_px"])
+                except Exception:
+                    pts_tmp = []
+                    break
+            if len(pts_tmp) >= 3:
+                pts_px = pts_tmp
+        if pts_px is None and z.get("poligono_px") and len(z["poligono_px"]) >= 3:
+            pts_px = z["poligono_px"]
+        if not pts_px:
+            continue
+
+        arr = np.asarray(pts_px, dtype=np.int32).reshape((-1, 1, 2))
+        color = _hex_a_bgr(z.get("color"))
+        cv2.polylines(out, [arr], isClosed=True, color=color, thickness=2)
+
+    leyenda = [
+        (str(z.get("nombre") or z.get("id") or "Zona"), _hex_a_bgr(z.get("color")))
+        for z in zonas
+        if z.get("poligono_mm") or z.get("poligono_px")
+    ]
+    if leyenda:
+        pad = 8
+        row_h = 20
+        box_w = 195
+        box_h = pad * 2 + row_h * len(leyenda)
+        bg = out.copy()
+        cv2.rectangle(bg, (12, 12), (12 + box_w, 12 + box_h), (15, 23, 42), -1)
+        out = cv2.addWeighted(bg, 0.72, out, 0.28, 0)
+        cv2.rectangle(out, (12, 12), (12 + box_w, 12 + box_h), (71, 85, 105), 1)
+        for idx, (nombre, color) in enumerate(leyenda):
+            ry = 12 + pad + idx * row_h
+            cv2.rectangle(out, (20, ry + 3), (32, ry + 15), color, -1)
+            cv2.putText(out, nombre, (40, ry + 14), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (241, 245, 249), 1, cv2.LINE_AA)
+
+    return out
 
 
 def _obtener_detector(nombre_diccionario):
@@ -408,17 +908,51 @@ def generar_frame_sintetico(
     return escena
 
 
+def _esquinas_exteriores_aruco_px(mapa_detectados):
+    faltan = [i for i in IDS_PLACA_ESPERADOS if i not in mapa_detectados]
+    if faltan:
+        raise ValueError(f"Para calibrar de exterior a exterior deben verse los 4 ArUcos. Faltan IDs: {faltan}")
+
+    centros = []
+    for i in IDS_PLACA_ESPERADOS:
+        m = mapa_detectados[i]
+        c = m.get("centro_px")
+        if not c or len(c) != 2:
+            esq = m.get("esquinas_px") or []
+            c = [sum(p[0] for p in esq) / len(esq), sum(p[1] for p in esq) / len(esq)]
+        centros.append(c)
+
+    cx = sum(float(p[0]) for p in centros) / 4.0
+    cy = sum(float(p[1]) for p in centros) / 4.0
+    exteriores = []
+    for i in IDS_PLACA_ESPERADOS:
+        esq = mapa_detectados[i].get("esquinas_px") or []
+        if len(esq) != 4:
+            raise ValueError(f"Marcador ID {i} sin 4 esquinas detectadas.")
+        ext = max(esq, key=lambda p: (float(p[0]) - cx) ** 2 + (float(p[1]) - cy) ** 2)
+        exteriores.append([float(ext[0]), float(ext[1])])
+    return exteriores
+
+
 class GestorVision:
     def __init__(self):
         self._lock = threading.Lock()
         self._evento_despertar = threading.Event()
+        self._evento_yolo = threading.Event()
         self._hilo = None
+        self._hilo_yolo = None
+        self._frame_pendiente_yolo = None
+        self._ultimo_frame_bgr = None
+        self._tiempo_yolo_ms = 0.0
         self._stream_id = 0
 
         self.activa = False
-        self.fuente = "sintetico"
+        self.fuente = "camara_fisica"
         self.indice_camara = 0
         self.diccionario = "DICT_4X4_50"
+        self.modelo_activo = "clasificador_celda_clip"
+        self.error_modelo = None
+        self._detecciones_modelo = []
         self.resolucion = [1280, 720]
         self.autofocus = False
         self.marcadores_simulados = [0, 1, 2, 3]
@@ -426,13 +960,10 @@ class GestorVision:
         self._calibracion = self._cargar_calibracion_disco()
 
         self._reiniciar_acumuladores_diagnostico()
-        frame_base = generar_frame_sintetico(
-            ancho=self.resolucion[0],
-            alto=self.resolucion[1],
-            nombre_diccionario=self.diccionario,
-            ids_visibles=list(self.marcadores_simulados),
-            geometria=self.geometria_placa,
-            incluir_piezas=True,
+        frame_base = self._generar_frame_mensaje(
+            f"Camara #{self.indice_camara} lista para iniciar",
+            self.resolucion,
+            color=(255, 200, 0),
         )
         ok_init, buf_init = cv2.imencode(".jpg", frame_base, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         bytes_base = buf_init.tobytes() if ok_init else None
@@ -530,6 +1061,92 @@ class GestorVision:
         with self._lock:
             return dict(self._calibracion)
 
+    def guardar_zona_deposito(self, payload):
+        zona_id = str(payload.get("id", "")).strip().lower()
+        if not zona_id:
+            raise ValueError("Se requiere 'id' de zona.")
+        poligono_px = payload.get("poligono_px")
+        if not isinstance(poligono_px, list) or len(poligono_px) < 3:
+            raise ValueError("Se requiere 'poligono_px' con al menos 3 puntos.")
+
+        pts_px = [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in poligono_px]
+        cx_px = round(sum(p[0] for p in pts_px) / len(pts_px), 2)
+        cy_px = round(sum(p[1] for p in pts_px) / len(pts_px), 2)
+
+        with self._lock:
+            cal = dict(self._calibracion)
+            cal_valida = bool(cal.get("valida") and cal.get("homografia_px_a_mm"))
+
+        pts_mm = []
+        if cal_valida:
+            for p in pts_px:
+                res = transformar_punto_a_mesa(p[0], p[1], cal)
+                pts_mm.append(res["punto_mesa_mm"])
+
+        nueva_zona = {
+            "id": zona_id,
+            "nombre": str(payload.get("nombre") or zona_id.capitalize()),
+            "color": str(payload.get("color") or "#38bdf8"),
+            "poligono_px": pts_px,
+            "centro_px": [cx_px, cy_px],
+        }
+        if pts_mm:
+            nueva_zona["poligono_mm"] = pts_mm
+            nueva_zona["centro_mm"] = [
+                round(sum(p[0] for p in pts_mm) / len(pts_mm), 2),
+                round(sum(p[1] for p in pts_mm) / len(pts_mm), 2),
+            ]
+
+        with self._lock:
+            zonas = [z for z in self.geometria_placa.get("zonas_preparacion", []) if z.get("id") != zona_id]
+            zonas.append(nueva_zona)
+            self.geometria_placa["zonas_preparacion"] = zonas
+            self._estado["geometria_placa"] = dict(self.geometria_placa)
+            self._guardar_calibracion_disco()
+        return nueva_zona
+
+    def obtener_mesa_robot(self):
+        with self._lock:
+            raw = self.geometria_placa.get("mesa_robot_mm") or {}
+        return {
+            "distancia_x_mm": round(float(raw.get("distancia_x_mm", MESA_ROBOT_DEFECTO["distancia_x_mm"])), 2),
+            "desfase_y_mm": round(float(raw.get("desfase_y_mm", MESA_ROBOT_DEFECTO["desfase_y_mm"])), 2),
+            "altura_z_mm": round(float(raw.get("altura_z_mm", MESA_ROBOT_DEFECTO["altura_z_mm"])), 2),
+        }
+
+    def actualizar_mesa_robot(self, payload):
+        payload = payload or {}
+        limites = {
+            "distancia_x_mm": (100.0, 750.0),
+            "desfase_y_mm": (-500.0, 500.0),
+            "altura_z_mm": (-300.0, 450.0),
+        }
+        actual = self.obtener_mesa_robot()
+        cfg = {}
+        for k, (lo, hi) in limites.items():
+            val = payload.get(k, actual[k])
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not np.isfinite(val):
+                raise ValueError(f"El valor '{k}' debe ser numérico y finito.")
+            v = float(val)
+            if v < lo or v > hi:
+                raise ValueError(f"'{k}' fuera de rango [{lo}, {hi}] mm.")
+            cfg[k] = round(v, 2)
+
+        with self._lock:
+            self.geometria_placa["mesa_robot_mm"] = cfg
+            self._estado["geometria_placa"] = dict(self.geometria_placa)
+            dims = dict(self.geometria_placa.get("dimensiones_mm") or {"ancho": 245.0, "alto": 145.0})
+            self._guardar_calibracion_disco()
+        return {"mesa_robot_mm": cfg, "dimensiones_mm": dims}
+
+    def eliminar_zona_deposito(self, zona_id):
+        with self._lock:
+            zonas = [z for z in self.geometria_placa.get("zonas_preparacion", []) if z.get("id") != zona_id]
+            self.geometria_placa["zonas_preparacion"] = zonas
+            self._estado["geometria_placa"] = dict(self.geometria_placa)
+            self._guardar_calibracion_disco()
+            return list(zonas)
+
     def actualizar_geometria_placa(self, payload):
         ok, errores = validar_geometria_placa(payload)
         if not ok:
@@ -553,7 +1170,10 @@ class GestorVision:
                 )
             )
 
+            mesa_prev = self.geometria_placa.get("mesa_robot_mm")
             self.geometria_placa = dict(payload)
+            if "mesa_robot_mm" not in self.geometria_placa and mesa_prev:
+                self.geometria_placa["mesa_robot_mm"] = mesa_prev
             if cambio_geometria and self._calibracion.get("valida"):
                 self._calibracion["valida"] = False
                 self._calibracion["estado"] = ESTADO_CALIBRACION_INVALIDA
@@ -593,53 +1213,122 @@ class GestorVision:
 
         if usar_aruco:
             mapa_detectados = {m["id"]: m for m in marcadores_actuales}
-            mapa_geo = {m["id"]: m for m in geo.get("marcadores", [])}
+            lados_ext = payload.get("lados_exteriores_mm")
 
-            faltantes = [m_id for m_id in mapa_geo if m_id not in mapa_detectados]
-            if len(mapa_detectados) < 3 and len(faltantes) > 0:
-                raise ValueError(
-                    f"Marcadores insuficientes para calcular la calibración. "
-                    f"Detectados: {list(mapa_detectados.keys())}, Faltantes esperados: {faltantes}."
+            if isinstance(lados_ext, dict):
+                pts_ajuste_mm = reconstruir_cuadrilatero_mm(
+                    float(lados_ext["arriba"]),
+                    float(lados_ext["derecha"]),
+                    float(lados_ext["abajo"]),
+                    float(lados_ext["izquierda"]),
+                    float(lados_ext["diagonal"]),
                 )
-
-            pts_ajuste_px, pts_ajuste_mm = [], []
-            pts_val_px, pts_val_mm = [], []
-
-            for m_id, m_det in mapa_detectados.items():
-                if m_id not in mapa_geo:
-                    continue
-                m_geo = mapa_geo[m_id]
-                esq_mm = calcular_esquinas_marcador_mm(
-                    m_geo.get("centro_mm", [0, 0]),
-                    m_geo.get("tamano_mm", 50.0),
-                    m_geo.get("orientacion_deg", 0.0),
+                pts_ajuste_px = _esquinas_exteriores_aruco_px(mapa_detectados)
+                resultado_hom = calcular_homografia_mesa(
+                    correspondencias_px=pts_ajuste_px,
+                    correspondencias_mm=pts_ajuste_mm,
+                    modo=modo_final,
                 )
-                esq_px = m_det.get("esquinas_px", [])
-                if len(esq_px) != 4 or len(esq_mm) != 4:
-                    continue
+                origen = "aruco_4_esquinas_exteriores"
 
-                if m_id in val_marker_ids:
-                    for p_px, p_mm in zip(esq_px, esq_mm):
-                        pts_val_px.append(p_px)
-                        pts_val_mm.append(p_mm)
-                else:
-                    for p_px, p_mm in zip(esq_px, esq_mm):
-                        pts_ajuste_px.append(p_px)
-                        pts_ajuste_mm.append(p_mm)
+                tam_aruco = float(lados_ext.get("tamano_aruco_mm") or 45.0)
+                centros_px = []
+                for m_id in IDS_PLACA_ESPERADOS:
+                    m_det = mapa_detectados[m_id]
+                    c = m_det.get("centro_px")
+                    if not c or len(c) != 2:
+                        esq = m_det["esquinas_px"]
+                        c = [sum(p[0] for p in esq) / 4.0, sum(p[1] for p in esq) / 4.0]
+                    centros_px.append(c)
+                centros_mm = transformar_puntos_px_a_mm(centros_px, resultado_hom["homografia_px_a_mm"])
+                marcadores_act = [
+                    {
+                        "id": m_id,
+                        "centro_mm": [round(float(centros_mm[idx][0]), 2), round(float(centros_mm[idx][1]), 2)],
+                        "tamano_mm": tam_aruco,
+                        "orientacion_deg": 0,
+                    }
+                    for idx, m_id in enumerate(IDS_PLACA_ESPERADOS)
+                ]
+                xs = [p[0] for p in pts_ajuste_mm]
+                ys = [p[1] for p in pts_ajuste_mm]
+                dims_ext = {"ancho": round(max(xs) - min(xs), 2), "alto": round(max(ys) - min(ys), 2)}
+                zonas_prev = [z for z in geo.get("zonas_preparacion", []) if z.get("id") != "clasificacion"]
+                zonas_act = [
+                    {
+                        "id": "clasificacion",
+                        "nombre": "Area de Clasificacion",
+                        "color": "#38bdf8",
+                        "poligono_mm": pts_ajuste_mm,
+                        "centro_mm": [round(sum(xs) / 4.0, 2), round(sum(ys) / 4.0, 2)],
+                    },
+                    *zonas_prev,
+                ]
+                with self._lock:
+                    self.geometria_placa["dimensiones_mm"] = dims_ext
+                    self.geometria_placa["esquinas_exteriores_mm"] = pts_ajuste_mm
+                    self.geometria_placa["lados_exteriores_mm"] = {
+                        "arriba": float(lados_ext["arriba"]),
+                        "derecha": float(lados_ext["derecha"]),
+                        "abajo": float(lados_ext["abajo"]),
+                        "izquierda": float(lados_ext["izquierda"]),
+                        "diagonal": float(lados_ext["diagonal"]),
+                        "tamano_aruco_mm": tam_aruco,
+                    }
+                    self.geometria_placa["marcadores"] = marcadores_act
+                    self.geometria_placa["zonas_preparacion"] = zonas_act
+                    self._estado["geometria_placa"] = dict(self.geometria_placa)
+                    geo = dict(self.geometria_placa)
+                if _socketio_instance is not None:
+                    _socketio_instance.emit("vision_zonas_actualizadas", {"zonas": zonas_act})
+            else:
+                mapa_geo = {m["id"]: m for m in geo.get("marcadores", [])}
 
-            if len(pts_ajuste_px) < 4:
-                raise ValueError(
-                    f"Se requieren al menos 4 puntos para ajustar la homografía (obtenidos para ajuste: {len(pts_ajuste_px)})."
+                faltantes = [m_id for m_id in mapa_geo if m_id not in mapa_detectados]
+                if len(mapa_detectados) < 3 and len(faltantes) > 0:
+                    raise ValueError(
+                        f"Marcadores insuficientes para calcular la calibración. "
+                        f"Detectados: {list(mapa_detectados.keys())}, Faltantes esperados: {faltantes}."
+                    )
+
+                pts_ajuste_px, pts_ajuste_mm = [], []
+                pts_val_px, pts_val_mm = [], []
+
+                for m_id, m_det in mapa_detectados.items():
+                    if m_id not in mapa_geo:
+                        continue
+                    m_geo = mapa_geo[m_id]
+                    esq_mm = calcular_esquinas_marcador_mm(
+                        m_geo.get("centro_mm", [0, 0]),
+                        m_geo.get("tamano_mm", 50.0),
+                        m_geo.get("orientacion_deg", 0.0),
+                    )
+                    esq_px = m_det.get("esquinas_px", [])
+                    if len(esq_px) != 4 or len(esq_mm) != 4:
+                        continue
+
+                    if m_id in val_marker_ids:
+                        for p_px, p_mm in zip(esq_px, esq_mm):
+                            pts_val_px.append(p_px)
+                            pts_val_mm.append(p_mm)
+                    else:
+                        for p_px, p_mm in zip(esq_px, esq_mm):
+                            pts_ajuste_px.append(p_px)
+                            pts_ajuste_mm.append(p_mm)
+
+                if len(pts_ajuste_px) < 4:
+                    raise ValueError(
+                        f"Se requieren al menos 4 puntos para ajustar la homografía (obtenidos para ajuste: {len(pts_ajuste_px)})."
+                    )
+
+                resultado_hom = calcular_homografia_mesa(
+                    correspondencias_px=pts_ajuste_px,
+                    correspondencias_mm=pts_ajuste_mm,
+                    puntos_validacion_px=pts_val_px if pts_val_px else None,
+                    puntos_validacion_mm=pts_val_mm if pts_val_mm else None,
+                    modo=modo_final,
                 )
-
-            resultado_hom = calcular_homografia_mesa(
-                correspondencias_px=pts_ajuste_px,
-                correspondencias_mm=pts_ajuste_mm,
-                puntos_validacion_px=pts_val_px if pts_val_px else None,
-                puntos_validacion_mm=pts_val_mm if pts_val_mm else None,
-                modo=modo_final,
-            )
-            origen = "aruco_placa_virtual"
+                origen = "aruco_placa_virtual"
         else:
             corresp_px = payload.get("correspondencias_px") or payload.get("esquinas_px")
             corresp_mm = payload.get("correspondencias_mm")
@@ -1018,6 +1707,9 @@ class GestorVision:
         if self._hilo is None or not self._hilo.is_alive():
             self._hilo = threading.Thread(target=self._bucle_trabajador, daemon=True)
             self._hilo.start()
+        if self._hilo_yolo is None or not self._hilo_yolo.is_alive():
+            self._hilo_yolo = threading.Thread(target=self._bucle_yolo, daemon=True)
+            self._hilo_yolo.start()
 
     def _crear_estado_base(self):
         es_sim = self.fuente == "sintetico"
@@ -1033,6 +1725,10 @@ class GestorVision:
             ),
             "indice_camara": self.indice_camara,
             "diccionario": self.diccionario,
+            "modelo_activo": self.modelo_activo,
+            "modelos_disponibles": listar_modelos_vision(),
+            "error_modelo": self.error_modelo,
+            "detecciones_modelo": list(self._detecciones_modelo),
             "resolucion": list(self.resolucion),
             "autofocus": self.autofocus,
             "marcadores_esperados": list(IDS_PLACA_ESPERADOS),
@@ -1124,6 +1820,11 @@ class GestorVision:
         if not isinstance(activa, bool):
             raise ValueError("El campo 'activa' debe ser booleano.")
 
+        modelo = payload.get("modelo", self.modelo_activo)
+        modelos_validos = {m["id"] for m in listar_modelos_vision()}
+        if modelo not in modelos_validos:
+            raise ValueError(f"Modelo '{modelo}' no encontrado. Disponibles: {sorted(modelos_validos)}")
+
         with self._lock:
             cambio_fuente = (
                 fuente != self.fuente
@@ -1136,6 +1837,8 @@ class GestorVision:
             self.resolucion = [int(resolucion[0]), int(resolucion[1])]
             self.autofocus = autofocus
             self.marcadores_simulados = sorted(list(set(marcadores_sim)))
+            self.modelo_activo = modelo
+            self.error_modelo = None
             self.activa = activa
             if cambio_fuente or payload.get("reset_diagnostico"):
                 self._reiniciar_acumuladores_diagnostico()
@@ -1147,6 +1850,21 @@ class GestorVision:
         if activa:
             self._asegurar_hilo()
         self._evento_despertar.set()
+        return self.obtener_estado()
+
+    def seleccionar_modelo(self, modelo_id):
+        modelos = listar_modelos_vision()
+        ids = {m["id"] for m in modelos}
+        if modelo_id not in ids:
+            raise ValueError(f"Modelo '{modelo_id}' no encontrado. Disponibles: {sorted(ids)}")
+        with self._lock:
+            self.modelo_activo = modelo_id
+            self.error_modelo = None
+            self._detecciones_modelo = []
+            self._estado["modelo_activo"] = modelo_id
+            self._estado["modelos_disponibles"] = modelos
+            self._estado["error_modelo"] = None
+            self._estado["detecciones_modelo"] = []
         return self.obtener_estado()
 
     def _abrir_camara_segura(self, indice, resolucion, autofocus):
@@ -1192,12 +1910,106 @@ class GestorVision:
             except Exception:
                 pass
 
+    def _emitir_piezas_3d(self, dets, geo):
+        if _socketio_instance is None:
+            return
+        mesa = geo.get("mesa_robot_mm") or {}
+        dims = geo.get("dimensiones_mm") or {}
+        dist_x = float(mesa.get("distancia_x_mm", 300.0))
+        desfase_y = float(mesa.get("desfase_y_mm", 0.0))
+        ancho = float(dims.get("ancho", 245.0))
+        oy = ancho * 0.5 + desfase_y
+        pol = None
+        for z in geo.get("zonas_deposito") or []:
+            if z.get("id") == "clasificacion" and len(z.get("poligono_mm") or []) >= 3:
+                pol = z["poligono_mm"]
+                break
+        piezas = []
+        for i, d in enumerate(dets):
+            cm = d.get("centro_mm")
+            if not cm or len(cm) < 2:
+                continue
+            xm, ym = float(cm[0]), float(cm[1])
+            if pol:
+                dentro = False
+                j = len(pol) - 1
+                for k, (xk, yk) in enumerate(pol):
+                    xj, yj = pol[j]
+                    if ((yk > ym) != (yj > ym)) and (xm < (xj - xk) * (ym - yk) / ((yj - yk) or 1e-9) + xk):
+                        dentro = not dentro
+                    j = k
+                if not dentro:
+                    continue
+            piezas.append({
+                "id": i + 1,
+                "clase": d.get("clase", "Otros"),
+                "posicion_mm": [round(dist_x + ym, 2), round(oy - xm, 2)],
+                "radio_mm": d.get("radio_mm"),
+                "tamano_mm": d.get("tamano_mm"),
+            })
+        _socketio_instance.emit("vision_procesada", {
+            "timestamp": time.time(),
+            "piezas_detectadas": len(piezas),
+            "piezas": piezas,
+        })
+
+    def _bucle_yolo(self):
+        t_emit_prev = 0.0
+        while True:
+            self._evento_yolo.wait(timeout=0.5)
+            self._evento_yolo.clear()
+
+            with self._lock:
+                activa = self.activa
+                modelo_activo = self.modelo_activo
+                frame = self._frame_pendiente_yolo
+                self._frame_pendiente_yolo = None
+                cal_actual = dict(self._calibracion)
+                geo_actual = dict(self.geometria_placa)
+
+            if not activa or modelo_activo in ("ninguno", "aruco") or frame is None:
+                continue
+
+            t_m0 = time.perf_counter()
+            try:
+                if modelo_activo == "clasificador_celda_clip":
+                    dets = clasificador_celda.detectar_y_clasificar(frame, geo_actual, cal_actual)
+                else:
+                    ruta_modelo = os.path.join(MODELOS_VISION_DIR, modelo_activo)
+                    _, raw_dets = _ejecutar_yolo(frame, ruta_modelo, cal_actual)
+                    area_frame = float(frame.shape[0] * frame.shape[1])
+                    dets = []
+                    for d in raw_dets:
+                        x1, y1, x2, y2 = d["bbox_px"]
+                        if (x2 - x1) * (y2 - y1) > area_frame * 0.60:
+                            continue
+                        if d.get("tamano_mm") and max(d["tamano_mm"]) > 320.0:
+                            continue
+                        dets.append(d)
+                    dets.extend(_detectar_otros_en_area(frame, dets, geo_actual, cal_actual))
+                dt_ms = round((time.perf_counter() - t_m0) * 1000.0, 2)
+                with self._lock:
+                    if self.modelo_activo == modelo_activo:
+                        self._detecciones_modelo = dets
+                        self.error_modelo = None
+                        self._tiempo_yolo_ms = dt_ms
+                ahora = time.perf_counter()
+                if ahora - t_emit_prev >= 0.5:
+                    t_emit_prev = ahora
+                    self._emitir_piezas_3d(dets, geo_actual)
+            except Exception as e:
+                with self._lock:
+                    self.error_modelo = str(e)
+            _async_sleep(0.05)
+
     def _bucle_trabajador(self):
         cap_actual = None
         cfg_cam_activa = None
         error_camara = None
         t_prev = time.perf_counter()
         fps_suavizado = 0.0
+        t_reintento_cam = 0.0
+        modelo_yolo_prev = None
 
         while True:
             with self._lock:
@@ -1207,7 +2019,10 @@ class GestorVision:
                 resolucion = list(self.resolucion)
                 autofocus = self.autofocus
                 diccionario = self.diccionario
+                modelo_activo = self.modelo_activo
                 simulados = list(self.marcadores_simulados)
+                cal_actual = dict(self._calibracion)
+                geo_dibujo = dict(self.geometria_placa)
 
             if not activa:
                 if cap_actual is not None:
@@ -1236,7 +2051,9 @@ class GestorVision:
                 error_camara = None
             else:
                 cfg_deseada = (indice, resolucion[0], resolucion[1], autofocus)
-                if cap_actual is None or cfg_cam_activa != cfg_deseada:
+                ahora_cam = time.perf_counter()
+                necesita_abrir = cap_actual is None and (ahora_cam - t_reintento_cam >= 2.0)
+                if cfg_cam_activa != cfg_deseada or necesita_abrir:
                     self._cerrar_camara_segura(cap_actual)
                     frame_init = self._generar_frame_mensaje(
                         f"Abriendo camara USB #{indice} ({resolucion[0]}x{resolucion[1]} MJPG)...",
@@ -1246,6 +2063,7 @@ class GestorVision:
                     self._actualizar_frame_y_estado(frame_init, [], 0.0, None, 0.0, 0, contar_diagnostico=False)
                     cap_actual = self._abrir_camara_segura(indice, resolucion, autofocus)
                     cfg_cam_activa = cfg_deseada
+                    t_reintento_cam = time.perf_counter()
                     t_prev = time.perf_counter()
                     fps_suavizado = 0.0
                     if cap_actual is None:
@@ -1289,16 +2107,38 @@ class GestorVision:
                 frame = frame_leido
                 error_camara = None
 
-            try:
-                marcadores, frame_anotado, tiempo_ms, num_rechazados = detectar_marcadores_aruco(
-                    frame, diccionario, devolver_metricas=True
-                )
-            except Exception as e:
-                marcadores = []
-                frame_anotado = frame.copy()
-                tiempo_ms = 0.0
-                num_rechazados = 0
-                error_camara = str(e)
+            marcadores = []
+            detecciones_modelo = []
+            frame_anotado = frame
+            tiempo_ms = 0.0
+            num_rechazados = 0
+            error_modelo = None
+
+            if modelo_activo != modelo_yolo_prev:
+                with self._lock:
+                    self._detecciones_modelo = []
+                    self._frame_pendiente_yolo = None
+                    self.error_modelo = None
+                modelo_yolo_prev = modelo_activo
+
+            if modelo_activo == "aruco":
+                try:
+                    marcadores, frame_anotado, tiempo_ms, num_rechazados = detectar_marcadores_aruco(
+                        frame, diccionario, devolver_metricas=True
+                    )
+                except Exception as e:
+                    frame_anotado = frame.copy()
+                    error_camara = str(e)
+            elif modelo_activo != "ninguno":
+                with self._lock:
+                    if self._frame_pendiente_yolo is None:
+                        self._frame_pendiente_yolo = frame.copy()
+                        self._evento_yolo.set()
+                    detecciones_modelo = list(self._detecciones_modelo)
+                    tiempo_ms = self._tiempo_yolo_ms
+                frame_anotado = _dibujar_detecciones_yolo(frame, detecciones_modelo)
+
+            frame_anotado = _dibujar_zonas_deposito(frame_anotado, geo_dibujo, cal_actual)
 
             t_actual = time.perf_counter()
             dt = max(t_actual - t_prev, 1e-4)
@@ -1383,6 +2223,8 @@ class GestorVision:
                 self._ultimo_jpeg = jpeg_bytes
             if jpeg_crudo_bytes is not None:
                 self._ultimo_jpeg_crudo = jpeg_crudo_bytes
+            if frame_crudo is not None:
+                self._ultimo_frame_bgr = frame_crudo.copy()
 
             if contar_diagnostico and not error_camara:
                 diagnostico = self._calcular_diagnostico(
@@ -1403,6 +2245,10 @@ class GestorVision:
                 ),
                 "indice_camara": self.indice_camara,
                 "diccionario": self.diccionario,
+                "modelo_activo": self.modelo_activo,
+                "modelos_disponibles": listar_modelos_vision(),
+                "error_modelo": self.error_modelo,
+                "detecciones_modelo": list(self._detecciones_modelo),
                 "resolucion": [w, h],
                 "autofocus": self.autofocus,
                 "marcadores_esperados": list(IDS_PLACA_ESPERADOS),
@@ -1425,7 +2271,16 @@ class GestorVision:
 
     def obtener_estado(self):
         with self._lock:
-            return dict(self._estado)
+            st = dict(self._estado)
+        st["clasificador"] = clasificador_celda.obtener_resumen()
+        return st
+
+    def obtener_contexto_frame(self):
+        with self._lock:
+            frame = self._ultimo_frame_bgr.copy() if self._ultimo_frame_bgr is not None else None
+            cal = dict(self._calibracion)
+            geo = dict(self.geometria_placa)
+        return frame, geo, cal
 
     def obtener_jpeg(self, crudo=False):
         with self._lock:
@@ -1444,6 +2299,156 @@ def obtener_estado_vision():
         "vision": gestor_vision.obtener_estado(),
         "diccionarios_disponibles": list(DICCIONARIOS_ARUCO.keys()),
     })
+
+
+@vision_bp.route("/api/vision/modelos", methods=["GET"])
+def endpoint_listar_modelos_vision():
+    modelos = listar_modelos_vision()
+    return jsonify({
+        "success": True,
+        "modelo_activo": gestor_vision.modelo_activo,
+        "modelos": modelos,
+    })
+
+
+@vision_bp.route("/api/vision/modelo", methods=["POST"])
+def endpoint_seleccionar_modelo_vision():
+    data = request.get_json(silent=True) or {}
+    modelo = data.get("modelo")
+    if not modelo or not isinstance(modelo, str):
+        return jsonify({"success": False, "error": "Se requiere el campo 'modelo'."}), 400
+    try:
+        estado = gestor_vision.seleccionar_modelo(modelo)
+        return jsonify({
+            "success": True,
+            "modelo_activo": estado["modelo_activo"],
+            "modelos": estado["modelos_disponibles"],
+            "vision": estado,
+        })
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+
+
+@vision_bp.route("/api/vision/detecciones", methods=["GET"])
+def endpoint_obtener_detecciones_modelo():
+    estado = gestor_vision.obtener_estado()
+    return jsonify({
+        "success": True,
+        "modelo_activo": estado.get("modelo_activo", "ninguno"),
+        "error_modelo": estado.get("error_modelo"),
+        "detecciones": estado.get("detecciones_modelo", []),
+    })
+
+
+@vision_bp.route("/api/vision/fondo/capturar", methods=["POST"])
+def endpoint_capturar_fondo_vision():
+    frame, _, _ = gestor_vision.obtener_contexto_frame()
+    try:
+        resumen = clasificador_celda.capturar_fondo(frame)
+        return jsonify({"success": True, "clasificador": resumen})
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+
+
+@vision_bp.route("/api/vision/fondo/borrar", methods=["POST"])
+def endpoint_borrar_fondo_vision():
+    resumen = clasificador_celda.borrar_fondo()
+    return jsonify({"success": True, "clasificador": resumen})
+
+
+@vision_bp.route("/api/vision/ejemplos", methods=["GET", "POST", "DELETE"])
+def endpoint_ejemplos_vision():
+    if request.method == "GET":
+        return jsonify({"success": True, **clasificador_celda.obtener_resumen()})
+
+    if request.method == "DELETE":
+        clase = (request.get_json(silent=True) or {}).get("clase")
+        resumen = clasificador_celda.limpiar_ejemplos(clase=clase)
+        return jsonify({"success": True, "clasificador": resumen})
+
+    data = request.get_json(silent=True) or {}
+    clase = data.get("clase")
+    etiqueta = data.get("etiqueta", "")
+    frame, geo, cal = gestor_vision.obtener_contexto_frame()
+    if frame is None:
+        return jsonify({"success": False, "error": "No hay frame de cámara activo."}), 400
+
+    objetos = clasificador_celda.localizar_objetos(frame, geo, cal)
+    if not objetos:
+        return jsonify({"success": False, "error": "Coloca un objeto dentro del Área de Clasificación antes de enseñarlo."}), 400
+
+    try:
+        resumen = clasificador_celda.guardar_ejemplo(frame, objetos[0]["bbox_px"], clase, etiqueta=etiqueta)
+        return jsonify({"success": True, "clasificador": resumen})
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+
+
+@vision_bp.route("/api/vision/mesa-robot", methods=["GET", "POST"])
+def endpoint_mesa_robot():
+    if request.method == "GET":
+        geo = gestor_vision.obtener_geometria_placa()
+        return jsonify({
+            "success": True,
+            "mesa_robot_mm": gestor_vision.obtener_mesa_robot(),
+            "dimensiones_mm": geo.get("dimensiones_mm", {"ancho": 245.0, "alto": 145.0}),
+        })
+
+    data = request.get_json(silent=True) or {}
+    try:
+        res = gestor_vision.actualizar_mesa_robot(data)
+        if _socketio_instance is not None:
+            _socketio_instance.emit("vision_mesa_actualizada", res)
+        return jsonify({"success": True, **res})
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+
+
+@vision_bp.route("/api/vision/zonas", methods=["GET", "POST"])
+def endpoint_zonas_deposito():
+    if request.method == "GET":
+        geo = gestor_vision.obtener_geometria_placa()
+        return jsonify({
+            "success": True,
+            "zonas": geo.get("zonas_preparacion", []),
+            "mesa_robot_mm": gestor_vision.obtener_mesa_robot(),
+            "dimensiones_mm": geo.get("dimensiones_mm", {"ancho": 245.0, "alto": 145.0}),
+        })
+
+    data = request.get_json(silent=True) or {}
+    try:
+        zona = gestor_vision.guardar_zona_deposito(data)
+        zonas = gestor_vision.obtener_geometria_placa().get("zonas_preparacion", [])
+        if _socketio_instance is not None:
+            _socketio_instance.emit("vision_zonas_actualizadas", {"zonas": zonas})
+        return jsonify({
+            "success": True,
+            "zona": zona,
+            "zonas": zonas,
+        })
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+
+
+@vision_bp.route("/api/vision/zonas/<zona_id>", methods=["DELETE"])
+def endpoint_eliminar_zona_deposito(zona_id):
+    zonas = gestor_vision.eliminar_zona_deposito(zona_id)
+    if _socketio_instance is not None:
+        _socketio_instance.emit("vision_zonas_actualizadas", {"zonas": zonas})
+    return jsonify({"success": True, "zonas": zonas})
+
+
+@vision_bp.route("/api/vision/proyectar-3d", methods=["POST"])
+def endpoint_proyectar_3d():
+    data = request.get_json(silent=True) or {}
+    piezas = data.get("piezas", [])
+    if _socketio_instance is not None:
+        _socketio_instance.emit("vision_procesada", {
+            "timestamp": time.time(),
+            "piezas_detectadas": len(piezas),
+            "piezas": piezas,
+        })
+    return jsonify({"success": True, "piezas_proyectadas": len(piezas)})
 
 
 @vision_bp.route("/api/vision/diagnostico/reset", methods=["POST"])

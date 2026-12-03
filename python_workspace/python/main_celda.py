@@ -1,226 +1,123 @@
-import json
-import math
+from datetime import datetime
 import os
 import time
-import urllib.request
-from typing import Dict, Any, List, Optional, Tuple
 
-from camara import obtener_frame, obtener_calibracion, guardar_captura, publicar_deteccion
-from detector import detectar_piezas, dibujar_detecciones
-from clasificador import DESTINOS_DEPOSITO
-from abb_irc5 import RobotClient, IRC5ClientError
+from conexion import conectar_celda
+from coordenadas import asignar_punto_deposito, obtener_depositos_robot, obtener_piezas_estables
+from movimientos import ir_a_home, recoger_y_depositar
 
-try:
-    from especificaciones_robot import ROBOTS
-    from cinematica_inversa import solve_ik_from_robtarget
-    _LIMITES_IRB140 = ROBOTS["ABB_IRB_140"]["limites_articulares"]
-except Exception:
-    solve_ik_from_robtarget = None
-    _LIMITES_IRB140 = [
-        (-180.0, 180.0),
-        (-90.0, 110.0),
-        (-230.0, 50.0),
-        (-200.0, 200.0),
-        (-115.0, 115.0),
-        (-400.0, 400.0),
-    ]
-
-BASE_URL = f"http://127.0.0.1:{os.environ.get('PORT', '5000')}"
-Z_APROXIMACION_MM = 220.0
-Z_AGARRE_MM = 135.0
+LOG_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "capturas", "ultimo_ciclo.log"))
 
 
-def _cuaternion_herramienta_vertical(yaw_deg: float = 0.0) -> List[float]:
-    mitad = math.radians(float(yaw_deg)) * 0.5
-    # Rotación de 180° en torno a Y (herramienta apuntando hacia -Z) combinada con giro Z (yaw)
-    qx = -math.sin(mitad)
-    qy = math.cos(mitad)
-    return [0.0, round(qx, 6), round(qy, 6), 0.0]
-
-
-def _resolver_joints_pick_place(
-    x_mm: float,
-    y_mm: float,
-    z_mm: float,
-    yaw_deg: float = 0.0,
-) -> Optional[List[float]]:
-    if solve_ik_from_robtarget is None:
-        return None
-    try:
-        quat = _cuaternion_herramienta_vertical(yaw_deg)
-        res = solve_ik_from_robtarget(
-            [float(x_mm), float(y_mm), float(z_mm)],
-            quat,
-            _LIMITES_IRB140,
-            from_robotstudio=False,
-            robot_id="ABB_IRB_140",
-        )
-        if res.get("success") and res.get("joints"):
-            return [round(float(q), 2) for q in res["joints"]]
-    except Exception:
-        pass
-    return None
-
-
-_q_actual = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-
-
-def _mover_simulador_web(target_joints: List[float], speed: float = 60.0) -> bool:
-    global _q_actual
-    q0 = list(_q_actual)
-    q1 = list(target_joints)
-
-    delta_max = max(abs(b - a) for a, b in zip(q0, q1))
-    if delta_max < 0.1:
-        return True
-
-    pasos = max(10, min(30, int(delta_max / 3.0)))
-    dt = max(0.015, min(0.035, (80.0 / max(speed, 20.0)) * 0.025))
-
-    for i in range(1, pasos + 1):
-        t = i / pasos
-        s = 0.5 * (1.0 - math.cos(math.pi * t))
-        q_step = [round(a + s * (b - a), 2) for a, b in zip(q0, q1)]
-        try:
-            body = json.dumps({"angulos": q_step}).encode("utf-8")
-            req = urllib.request.Request(
-                f"{BASE_URL}/api/robot/mover",
-                data=body,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                pass
-        except Exception:
-            pass
-        time.sleep(dt)
-
-    _q_actual = list(target_joints)
-    return True
-
-
-def _ejecutar_movimiento(
-    robot: Optional[RobotClient],
-    conectado_irc5: bool,
-    joints: Optional[List[float]],
-    preset_fallback: str = "HOME",
-    speed: float = 60.0,
-) -> None:
-    if joints is not None:
-        _mover_simulador_web(joints, speed=speed)
-
-    if not conectado_irc5 or robot is None:
-        return
-
-    if joints is not None:
-        try:
-            robot.move_joints(joints, speed=speed, physical_confirmed=True)
-            return
-        except Exception:
-            pass
-
-    robot.move_preset(preset_fallback, speed=speed, physical_confirmed=True)
+def _log(msg, limpiar=False):
+    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
+    linea = f"[{ts}] {msg}"
+    print(linea)
+    modo = "w" if limpiar else "a"
+    with open(LOG_PATH, modo, encoding="utf-8") as f:
+        f.write(linea + "\n")
 
 
 def ejecutar_ciclo_clasificacion(
-    modo: str = "SIMULATED",
-    criterio_orden: str = "proximidad",
-) -> List[Dict[str, Any]]:
-    print(f"[Celda ABB IRB 140] Ciclo de deteccion, clasificacion y ordenamiento ({criterio_orden})")
-
-    print("\n[1] Capturando fotograma y calibracion activa...")
-    cal = obtener_calibracion()
-    frame = obtener_frame(crudo=True)
-    ruta_captura = guardar_captura(frame)
-    estado_cal = "Homografia activa" if cal.get("valida") else "Escala lineal por defecto"
-    print(f"    Fotograma guardado en: {ruta_captura} ({estado_cal})")
-
-    print(f"\n[2] Detectando, clasificando y ordenando piezas (criterio: {criterio_orden})...")
-    piezas = detectar_piezas(frame, calibracion=cal, criterio=criterio_orden)
-    print(f"    Total de piezas detectadas: {len(piezas)}")
-
-    anotada = dibujar_detecciones(frame, piezas, calibracion=cal)
-    publicar_deteccion(anotada, len(piezas), piezas=piezas)
-
-    if not piezas:
-        print("    No se encontraron objetos dentro del area de clasificacion.")
-        return []
-
-    for p in piezas:
-        dest = p.get("destino", {})
-        pos_dest = dest.get("posicion_robot_mm", (0.0, 0.0, 0.0))
-        print(
-            f"    Orden #{p['orden']} -> Pieza ID {p['id']}: {p['material']} "
-            f"({p['color']}, {p['forma']}, {p['tamano']}, conf={p['confianza']}) | "
-            f"Pick=({p['posicion_mm'][0]}, {p['posicion_mm'][1]}) mm | "
-            f"Place=({pos_dest[0]}, {pos_dest[1]}) mm [Slot #{dest.get('indice_slot', 0) + 1}]"
-        )
-
-    host = "192.168.125.1" if modo == "CONNECTED_PHYSICAL" else "127.0.0.1"
-    robot = RobotClient(host=host, port=5001, mode=modo)
-    res_conn = robot.connect(timeout=2.0)
-    conectado_irc5 = bool(res_conn.get("success"))
-
-    if not conectado_irc5:
-        print(f"\n[3] Controlador IRC5 no enlazado ({res_conn.get('error')}). Ejecutando secuencia en simulador 3D...")
-    else:
-        print(f"\n[3] Conectado a controlador IRC5 ({host}:5001). Ejecutando secuencia Pick & Place...")
+    modelo="clasificador_celda_clip",
+    espera_sin_piezas_sec=1.0,
+    reintentos_vacios=8,
+    velocidad=100.0,
+):
+    robot = None
+    vision = None
+    clasificadas = 0
+    intentos_vacios = 0
+    ocupados_por_zona = {}
+    t_inicio = time.perf_counter()
+    _log("=== Inicio de ciclo de clasificacion ===", limpiar=True)
 
     try:
-        if conectado_irc5:
-            robot.arm_physical_writes()
+        robot, vision = conectar_celda(modelo=modelo, exigir_calibracion=True)
+        depositos, area = obtener_depositos_robot(vision)
+        if not depositos:
+            raise RuntimeError("No hay zonas de deposito configuradas en /vision.")
+        _log(f"Depositos activos: {list(depositos.keys())}")
+        if area:
+            _log(f"Area de clasificacion: {area}")
 
-        for p in piezas:
-            mat = p["material"]
-            x_pick, y_pick = p["posicion_mm"]
-            ang_pieza = float(p.get("orientacion_deg", 0.0))
-            dest = p.get("destino") or DESTINOS_DEPOSITO.get(mat, DESTINOS_DEPOSITO["PET"])
-            preset = dest.get("preset", "HOME")
-            x_place, y_place, z_place = dest.get(
-                "posicion_robot_mm",
-                DESTINOS_DEPOSITO.get(mat, DESTINOS_DEPOSITO["PET"])["offset_descarga"],
+        # Pausa YOLO mientras el robot va a HOME para liberar CPU a RobotStudio
+        vision.seleccionar_modelo("ninguno")
+        _log("Moviendo a HOME...")
+        ir_a_home(robot, speed=velocidad)
+        _log("HOME alcanzado.")
+
+        vision.seleccionar_modelo(modelo)
+        time.sleep(0.6)
+
+        while intentos_vacios < reintentos_vacios:
+            piezas = obtener_piezas_estables(vision)
+            vision.proyectar_3d([
+                {
+                    "id": i + 1,
+                    "clase": p["clase"],
+                    "posicion_mm": p["robot_agarre_mm"][:2],
+                    "radio_mm": p.get("radio_mm"),
+                    "tamano_mm": p.get("tamano_mm"),
+                }
+                for i, p in enumerate(piezas)
+            ])
+            if not piezas:
+                intentos_vacios += 1
+                _log(f"Sin piezas en area ({intentos_vacios}/{reintentos_vacios})...")
+                time.sleep(espera_sin_piezas_sec)
+                continue
+
+            intentos_vacios = 0
+            pieza = piezas[0]
+            destino_id = pieza["zona_destino"]
+            deposito = depositos.get(destino_id) or depositos.get("otros")
+            if deposito is None:
+                raise RuntimeError(f"Falta configurar la zona '{destino_id}' (ni existe 'otros').")
+
+            lista_ocupados = ocupados_por_zona.setdefault(deposito["id"], [])
+            deposito_slot, registro_slot = asignar_punto_deposito(deposito, pieza, lista_ocupados)
+
+            t_pieza = time.perf_counter()
+            _log(
+                f"Pieza -> {pieza['clase']} ({pieza['confianza']:.2f}) | "
+                f"Mesa {pieza['mesa_mm']} mm (ang {pieza.get('angulo_robot_deg', 0.0)}°) | "
+                f"Robot {pieza['robot_agarre_mm']} -> Deposito '{deposito_slot['id']}' slot #{deposito_slot['slot_idx']} {deposito_slot['robot_mm']}"
             )
 
-            print(f"\n[Ejecutando Orden #{p['orden']} - Pieza #{p['id']} ({mat})]")
-            print(f"  1. Aproximando a Pick: X={x_pick} mm, Y={y_pick} mm, Z={Z_APROXIMACION_MM} mm (Yaw={ang_pieza}°)")
-            q_pre_pick = _resolver_joints_pick_place(x_pick, y_pick, Z_APROXIMACION_MM, ang_pieza)
-            _ejecutar_movimiento(robot, conectado_irc5, q_pre_pick, preset_fallback="HOME", speed=70.0)
+            vision.seleccionar_modelo("ninguno")
+            try:
+                if recoger_y_depositar(robot, pieza, deposito_slot, speed=velocidad):
+                    lista_ocupados.append(registro_slot)
+                    clasificadas += 1
+                    _log(f"Pieza #{clasificadas} depositada en {time.perf_counter() - t_pieza:.2f} s")
+            finally:
+                vision.seleccionar_modelo(modelo)
+                time.sleep(0.6)
 
-            print(f"  2. Descendiendo a agarre: Z={Z_AGARRE_MM} mm y cerrando pinza (do_pinza_actuar=1)")
-            q_pick = _resolver_joints_pick_place(x_pick, y_pick, Z_AGARRE_MM, ang_pieza)
-            _ejecutar_movimiento(robot, conectado_irc5, q_pick, preset_fallback="HOME", speed=45.0)
-            if conectado_irc5:
-                robot.set_do("do_pinza_actuar", 1, physical_confirmed=True)
-            time.sleep(0.25)
+        vision.seleccionar_modelo("ninguno")
+        ir_a_home(robot, speed=velocidad)
+        total_s = time.perf_counter() - t_inicio
+        _log(f"Ciclo terminado | Piezas clasificadas: {clasificadas} | Tiempo total: {total_s:.2f} s")
 
-            print(f"  3. Elevando pieza a cota segura: Z={Z_APROXIMACION_MM} mm")
-            _ejecutar_movimiento(robot, conectado_irc5, q_pre_pick, preset_fallback="HOME", speed=65.0)
-
-            print(f"  4. Trasladando a deposito {mat} [Slot #{dest.get('indice_slot', 0) + 1}]: X={x_place} mm, Y={y_place} mm")
-            q_pre_place = _resolver_joints_pick_place(x_place, y_place, Z_APROXIMACION_MM, 0.0)
-            _ejecutar_movimiento(robot, conectado_irc5, q_pre_place, preset_fallback=preset, speed=70.0)
-
-            q_place = _resolver_joints_pick_place(x_place, y_place, z_place, 0.0)
-            _ejecutar_movimiento(robot, conectado_irc5, q_place, preset_fallback=preset, speed=45.0)
-
-            print("  5. Liberando pieza (do_pinza_actuar=0)")
-            if conectado_irc5:
-                robot.set_do("do_pinza_actuar", 0, physical_confirmed=True)
-            time.sleep(0.25)
-
-            _ejecutar_movimiento(robot, conectado_irc5, q_pre_place, preset_fallback=preset, speed=65.0)
-
-        print("\n[4] Retornando manipulador a posicion HOME...")
-        _ejecutar_movimiento(robot, conectado_irc5, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], preset_fallback="HOME", speed=60.0)
-        print("    Ciclo de ordenamiento completado exitosamente.")
-
-    except IRC5ClientError as e:
-        print(f"    Error durante la secuencia de control: {e}")
+    except KeyboardInterrupt:
+        _log("Ciclo detenido por el usuario.")
+    except Exception as e:
+        _log(f"ERROR: {e}")
+        raise
     finally:
-        if conectado_irc5:
-            robot.disconnect()
-
-    return piezas
+        if vision is not None:
+            try:
+                vision.seleccionar_modelo(modelo)
+            except Exception:
+                pass
+        if robot is not None:
+            if not os.environ.get("IRC5_BACKEND_PROXY"):
+                robot.disconnect()
+                _log("Robot desconectado.")
+            else:
+                _log("Conexion IRC5 conservada para reutilizar.")
 
 
 if __name__ == "__main__":

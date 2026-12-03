@@ -401,18 +401,9 @@ MODULE IRC5_TcpServer
             IF spd_val <= 50 THEN
                 spd_name := "v50";
                 RETURN v50;
-            ELSEIF spd_val <= 100 THEN
+            ELSE
                 spd_name := "v100";
                 RETURN v100;
-            ELSEIF spd_val <= 200 THEN
-                spd_name := "v200";
-                RETURN v200;
-            ELSEIF spd_val <= 500 THEN
-                spd_name := "v500";
-                RETURN v500;
-            ELSE
-                spd_name := "v1000";
-                RETURN v1000;
             ENDIF
         ENDIF
         RETURN v50;

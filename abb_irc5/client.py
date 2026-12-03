@@ -200,6 +200,22 @@ class RobotClient:
             self._close_unlocked()
             return {"success": True, "message": "Desconectado de IRC5"}
 
+    def abort_pending_command(self) -> None:
+        # Cierra el socket sin adquirir _lock para desbloquear de inmediato recv() en curso
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+            self.sock = None
+        self._proxy_url = None
+        self._recv_buffer = b""
+
     def _exchange_unlocked(
         self,
         cmd: str,

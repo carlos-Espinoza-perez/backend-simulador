@@ -108,6 +108,41 @@ def calcular_esquinas_marcador_mm(
     return esquinas_globales
 
 
+def reconstruir_cuadrilatero_mm(
+    arriba: float,
+    derecha: float,
+    abajo: float,
+    izquierda: float,
+    diagonal: float,
+) -> List[List[float]]:
+    lados = {"arriba": arriba, "derecha": derecha, "abajo": abajo, "izquierda": izquierda, "diagonal": diagonal}
+    for nombre, val in lados.items():
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or math.isnan(val) or math.isinf(val) or val <= 10.0:
+            raise ValueError(f"La medida '{nombre}' debe ser mayor a 10 mm.")
+
+    arriba, derecha, abajo, izquierda, diagonal = (
+        float(arriba), float(derecha), float(abajo), float(izquierda), float(diagonal)
+    )
+    if arriba + derecha <= diagonal or arriba + diagonal <= derecha or derecha + diagonal <= arriba:
+        raise ValueError("El triángulo superior (arriba, derecha, diagonal) no cierra geométricamente.")
+    if diagonal + izquierda <= abajo or diagonal + abajo <= izquierda or izquierda + abajo <= diagonal:
+        raise ValueError("El triángulo inferior (diagonal, abajo, izquierda) no cierra geométricamente.")
+
+    p0 = [0.0, 0.0]
+    p1 = [arriba, 0.0]
+    x2 = (arriba ** 2 + diagonal ** 2 - derecha ** 2) / (2.0 * arriba)
+    y2 = math.sqrt(max(diagonal ** 2 - x2 ** 2, 0.0))
+    p2 = [x2, y2]
+
+    ux, uy = x2 / diagonal, y2 / diagonal
+    vx, vy = -uy, ux
+    a = (diagonal ** 2 + izquierda ** 2 - abajo ** 2) / (2.0 * diagonal)
+    h = math.sqrt(max(izquierda ** 2 - a ** 2, 0.0))
+    p3 = [a * ux + h * vx, a * uy + h * vy]
+
+    return [[round(p[0], 2), round(p[1], 2)] for p in (p0, p1, p2, p3)]
+
+
 def validar_geometria_placa(geometria: Dict[str, Any]) -> Tuple[bool, List[str]]:
     errores = []
     if not isinstance(geometria, dict):
@@ -154,10 +189,11 @@ def validar_geometria_placa(geometria: Dict[str, Any]) -> Tuple[bool, List[str]]
                 errores.append(f"Marcador ID {m_id}: coordenadas del centro deben ser números finitos.")
             else:
                 centros_vistos.append((float(cx), float(cy)))
-                if ancho_f and (cx < 0.0 or cx > ancho_f):
-                    errores.append(f"Marcador ID {m_id}: X={cx} mm fuera de los límites de la placa [0, {ancho_f}].")
-                if alto_f and (cy < 0.0 or cy > alto_f):
-                    errores.append(f"Marcador ID {m_id}: Y={cy} mm fuera de los límites de la placa [0, {alto_f}].")
+                if not geometria.get("esquinas_exteriores_mm"):
+                    if ancho_f and (cx < 0.0 or cx > ancho_f):
+                        errores.append(f"Marcador ID {m_id}: X={cx} mm fuera de los límites de la placa [0, {ancho_f}].")
+                    if alto_f and (cy < 0.0 or cy > alto_f):
+                        errores.append(f"Marcador ID {m_id}: Y={cy} mm fuera de los límites de la placa [0, {alto_f}].")
 
         tam = m.get("tamano_mm")
         if tam is None or not isinstance(tam, (int, float)) or tam <= 0 or math.isnan(tam) or math.isinf(tam):

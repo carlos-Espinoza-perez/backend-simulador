@@ -27,3 +27,5 @@ Thumbs.db
 
 python_workspace/users/
 python_workspace/capturas/
+
+weights/

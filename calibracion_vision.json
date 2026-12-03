@@ -1,127 +1,307 @@
 {
   "schema_version": "2.0",
   "geometria_placa": {
+    "id_configuracion": "hoja_aruco_real",
+    "es_demostracion": false,
+    "unidades": "mm",
+    "origen_sistema": "esquina_superior_izquierda",
     "dimensiones_mm": {
-      "alto": 350.0,
-      "ancho": 500.0
+      "ancho": 451.93,
+      "alto": 337.79
     },
     "direccion_ejes": {
       "eje_x": "hacia_la_derecha",
       "eje_y": "hacia_abajo"
     },
-    "es_demostracion": true,
-    "id_configuracion": "mesa_trabajo_defecto",
     "marcadores": [
       {
-        "centro_mm": [
-          40.0,
-          40.0
-        ],
         "id": 0,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          23.54,
+          21.71
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          360.0,
-          40.0
-        ],
         "id": 1,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          418.03,
+          21.4
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          360.0,
-          260.0
-        ],
         "id": 2,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          417.68,
+          305.95
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          40.0,
-          260.0
-        ],
         "id": 3,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          10.13,
+          314.6
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       }
     ],
-    "origen_sistema": "esquina_superior_izquierda",
-    "unidades": "mm",
     "zonas_preparacion": [
       {
-        "color": "#38bdf8",
         "id": "clasificacion",
-        "nombre": "Área de Clasificación",
+        "nombre": "Area de Clasificacion",
+        "color": "#38bdf8",
         "poligono_mm": [
           [
-            80.0,
-            70.0
+            0.0,
+            0.0
           ],
           [
-            320.0,
-            70.0
+            440.0,
+            0.0
           ],
           [
-            320.0,
-            230.0
+            440.0,
+            330.0
           ],
           [
-            80.0,
-            230.0
+            -11.93,
+            337.79
           ]
+        ],
+        "centro_mm": [
+          217.02,
+          166.95
         ]
       },
       {
+        "id": "metal",
+        "nombre": "Metal",
         "color": "#4ade80",
-        "id": "pet",
-        "nombre": "Depósito PET",
+        "poligono_px": [
+          [
+            677.63,
+            91.61
+          ],
+          [
+            863.82,
+            91.61
+          ],
+          [
+            863.82,
+            260.96
+          ],
+          [
+            677.63,
+            260.96
+          ]
+        ],
+        "centro_px": [
+          770.73,
+          176.28
+        ],
         "poligono_mm": [
           [
-            15.0,
-            90.0
+            141.68,
+            524.55
           ],
           [
-            65.0,
-            90.0
+            -30.07,
+            539.95
           ],
           [
-            65.0,
-            210.0
+            -10.05,
+            350.93
           ],
           [
-            15.0,
-            210.0
+            144.06,
+            340.75
           ]
+        ],
+        "centro_mm": [
+          61.41,
+          439.05
         ]
       },
       {
-        "color": "#facc15",
-        "id": "aluminio",
-        "nombre": "Depósito Aluminio",
+        "id": "carton",
+        "nombre": "Carton",
+        "color": "#fb923c",
+        "poligono_px": [
+          [
+            453.81,
+            95.57
+          ],
+          [
+            668.72,
+            95.57
+          ],
+          [
+            668.72,
+            245.12
+          ],
+          [
+            453.81,
+            245.12
+          ]
+        ],
+        "centro_px": [
+          561.26,
+          170.34
+        ],
         "poligono_mm": [
           [
-            335.0,
-            90.0
+            338.12,
+            502.28
           ],
           [
-            385.0,
-            90.0
+            149.75,
+            519.07
           ],
           [
-            385.0,
-            210.0
+            151.15,
+            355.86
           ],
           [
-            335.0,
-            210.0
+            323.01,
+            344.16
           ]
+        ],
+        "centro_mm": [
+          240.51,
+          430.34
+        ]
+      },
+      {
+        "id": "plastico",
+        "nombre": "Plastico",
+        "color": "#38bdf8",
+        "poligono_px": [
+          [
+            24.98,
+            239.17
+          ],
+          [
+            249.79,
+            239.17
+          ],
+          [
+            249.79,
+            392.68
+          ],
+          [
+            24.98,
+            392.68
+          ]
+        ],
+        "centro_px": [
+          137.38,
+          315.93
+        ],
+        "poligono_mm": [
+          [
+            645.78,
+            327.73
+          ],
+          [
+            480.35,
+            339.12
+          ],
+          [
+            454.8,
+            205.77
+          ],
+          [
+            607.62,
+            198.01
+          ]
+        ],
+        "centro_mm": [
+          547.14,
+          267.66
+        ]
+      },
+      {
+        "id": "otros",
+        "nombre": "Otros",
+        "color": "#a855f7",
+        "poligono_px": [
+          [
+            5.17,
+            423.38
+          ],
+          [
+            199.28,
+            423.38
+          ],
+          [
+            199.28,
+            703.66
+          ],
+          [
+            5.17,
+            703.66
+          ]
+        ],
+        "centro_px": [
+          102.22,
+          563.52
+        ],
+        "poligono_mm": [
+          [
+            613.68,
+            173.89
+          ],
+          [
+            484.54,
+            180.02
+          ],
+          [
+            444.12,
+            -8.11
+          ],
+          [
+            557.76,
+            -10.62
+          ]
+        ],
+        "centro_mm": [
+          525.02,
+          83.8
         ]
       }
-    ]
+    ],
+    "esquinas_exteriores_mm": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        440.0,
+        0.0
+      ],
+      [
+        440.0,
+        330.0
+      ],
+      [
+        -11.93,
+        337.79
+      ]
+    ],
+    "lados_exteriores_mm": {
+      "arriba": 440.0,
+      "derecha": 330.0,
+      "abajo": 452.0,
+      "izquierda": 338.0,
+      "diagonal": 550.0,
+      "tamano_aruco_mm": 45.0
+    }
   },
   "calibracion": {
     "schema_version": "2.0",
@@ -131,7 +311,7 @@
     "apto_para_robot": false,
     "advertencia_seguridad": "Calibración plana de referencia; no válida directamente para mover el robot físico sin calibración wobj/TCP.",
     "motivos_invalidez": [],
-    "id_configuracion": "mesa_trabajo_defecto",
+    "id_configuracion": "hoja_aruco_real",
     "unidades": "mm",
     "origen_sistema": "esquina_superior_izquierda",
     "direccion_ejes": {
@@ -139,46 +319,46 @@
       "eje_y": "hacia_abajo"
     },
     "dimensiones_mm": {
-      "alto": 350.0,
-      "ancho": 500.0
+      "ancho": 451.93,
+      "alto": 337.79
     },
-    "es_demostracion": true,
+    "es_demostracion": false,
     "marcadores": [
       {
-        "centro_mm": [
-          40.0,
-          40.0
-        ],
         "id": 0,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          23.54,
+          21.71
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          360.0,
-          40.0
-        ],
         "id": 1,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          418.03,
+          21.4
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          360.0,
-          260.0
-        ],
         "id": 2,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          417.68,
+          305.95
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       },
       {
-        "centro_mm": [
-          40.0,
-          260.0
-        ],
         "id": 3,
-        "orientacion_deg": 0.0,
-        "tamano_mm": 50.0
+        "centro_mm": [
+          10.13,
+          314.6
+        ],
+        "tamano_mm": 45.0,
+        "orientacion_deg": 0
       }
     ],
     "marcadores_esperados": [
@@ -191,47 +371,47 @@
       1280,
       720
     ],
-    "es_simulacion": true,
-    "fecha_calculo": "2026-11-11T19:34:16",
+    "es_simulacion": false,
+    "fecha_calculo": "2026-12-02T18:17:35",
     "homografia_px_a_mm": [
       [
-        0.744865988,
-        0.017313333,
-        -211.319645897
+        -0.836673859,
+        0.041430541,
+        733.837480471
       ],
       [
-        0.006766739,
-        0.770613379,
-        -90.279592405
+        0.067744569,
+        -0.789267027,
+        467.520538461
       ],
       [
-        3.6182e-05,
-        6.4615e-05,
+        -0.000123787,
+        0.000525105,
         1.0
       ]
     ],
     "homografia_mm_a_px": [
       [
-        1.352962199,
-        -0.053961461,
-        281.03587419
+        -1.573660747,
+        0.523017151,
+        910.289978027
       ],
       [
-        -0.017482989,
-        1.311255695,
-        114.685130692
+        -0.191038066,
+        -1.134258377,
+        670.479980469
       ],
       [
-        -4.7823e-05,
-        -8.2774e-05,
+        -9.4484e-05,
+        0.000660347,
         1.0
       ]
     ],
-    "num_correspondencias": 16,
+    "num_correspondencias": 4,
     "error_ajuste": {
-      "rms_mm": 0.1393,
-      "max_mm": 0.2116,
-      "rms_px": 0.1919
+      "rms_mm": 0.0,
+      "max_mm": 0.0,
+      "rms_px": 0.0
     },
     "error_validacion_independiente": {
       "num_puntos_validacion": 0,
@@ -241,116 +421,270 @@
     },
     "escala_estimada": {
       "mm_por_px_x": 0.7086,
-      "mm_por_px_y": 0.7307,
-      "mm_por_px_media": 0.7196,
-      "px_por_mm_media": 1.39
+      "mm_por_px_y": 0.7544,
+      "mm_por_px_media": 0.7315,
+      "px_por_mm_media": 1.367
     },
     "zonas_preparacion": [
       {
-        "color": "#38bdf8",
         "id": "clasificacion",
-        "nombre": "Área de Clasificación",
+        "nombre": "Area de Clasificacion",
+        "color": "#38bdf8",
         "poligono_mm": [
           [
-            80.0,
-            70.0
+            0.0,
+            0.0
           ],
           [
-            320.0,
-            70.0
+            440.0,
+            0.0
           ],
           [
-            320.0,
-            230.0
+            440.0,
+            330.0
           ],
           [
-            80.0,
-            230.0
+            -11.93,
+            337.79
           ]
+        ],
+        "centro_mm": [
+          217.02,
+          166.95
         ]
       },
       {
+        "id": "metal",
+        "nombre": "Metal",
         "color": "#4ade80",
-        "id": "pet",
-        "nombre": "Depósito PET",
+        "poligono_px": [
+          [
+            677.63,
+            91.61
+          ],
+          [
+            863.82,
+            91.61
+          ],
+          [
+            863.82,
+            260.96
+          ],
+          [
+            677.63,
+            260.96
+          ]
+        ],
+        "centro_px": [
+          770.73,
+          176.28
+        ],
         "poligono_mm": [
           [
-            15.0,
-            90.0
+            141.68,
+            524.55
           ],
           [
-            65.0,
-            90.0
+            -30.07,
+            539.95
           ],
           [
-            65.0,
-            210.0
+            -10.05,
+            350.93
           ],
           [
-            15.0,
-            210.0
+            144.06,
+            340.75
           ]
+        ],
+        "centro_mm": [
+          61.41,
+          439.05
         ]
       },
       {
-        "color": "#facc15",
-        "id": "aluminio",
-        "nombre": "Depósito Aluminio",
+        "id": "carton",
+        "nombre": "Carton",
+        "color": "#fb923c",
+        "poligono_px": [
+          [
+            453.81,
+            95.57
+          ],
+          [
+            668.72,
+            95.57
+          ],
+          [
+            668.72,
+            245.12
+          ],
+          [
+            453.81,
+            245.12
+          ]
+        ],
+        "centro_px": [
+          561.26,
+          170.34
+        ],
         "poligono_mm": [
           [
-            335.0,
-            90.0
+            338.12,
+            502.28
           ],
           [
-            385.0,
-            90.0
+            149.75,
+            519.07
           ],
           [
-            385.0,
-            210.0
+            151.15,
+            355.86
           ],
           [
-            335.0,
-            210.0
+            323.01,
+            344.16
           ]
+        ],
+        "centro_mm": [
+          240.51,
+          430.34
+        ]
+      },
+      {
+        "id": "plastico",
+        "nombre": "Plastico",
+        "color": "#38bdf8",
+        "poligono_px": [
+          [
+            24.98,
+            239.17
+          ],
+          [
+            249.79,
+            239.17
+          ],
+          [
+            249.79,
+            392.68
+          ],
+          [
+            24.98,
+            392.68
+          ]
+        ],
+        "centro_px": [
+          137.38,
+          315.93
+        ],
+        "poligono_mm": [
+          [
+            645.78,
+            327.73
+          ],
+          [
+            480.35,
+            339.12
+          ],
+          [
+            454.8,
+            205.77
+          ],
+          [
+            607.62,
+            198.01
+          ]
+        ],
+        "centro_mm": [
+          547.14,
+          267.66
+        ]
+      },
+      {
+        "id": "otros",
+        "nombre": "Otros",
+        "color": "#a855f7",
+        "poligono_px": [
+          [
+            5.17,
+            423.38
+          ],
+          [
+            199.28,
+            423.38
+          ],
+          [
+            199.28,
+            703.66
+          ],
+          [
+            5.17,
+            703.66
+          ]
+        ],
+        "centro_px": [
+          102.22,
+          563.52
+        ],
+        "poligono_mm": [
+          [
+            613.68,
+            173.89
+          ],
+          [
+            484.54,
+            180.02
+          ],
+          [
+            444.12,
+            -8.11
+          ],
+          [
+            557.76,
+            -10.62
+          ]
+        ],
+        "centro_mm": [
+          525.02,
+          83.8
         ]
       }
     ],
-    "origen": "aruco_placa_virtual",
+    "origen": "aruco_4_esquinas_exteriores",
     "esquinas_px": [
       [
-        301.34,
-        134.52
+        910.29,
+        670.48
       ],
       [
-        369.59,
-        133.81
+        227.33,
+        611.86
       ],
       [
-        368.45,
-        200.43
+        331.94,
+        180.32
       ],
       [
-        299.68,
-        200.63
+        903.24,
+        236.58
       ]
     ],
     "esquinas_mm": [
       [
-        15.0,
-        15.0
+        0.0,
+        0.0
       ],
       [
-        65.0,
-        15.0
+        440.0,
+        0.0
       ],
       [
-        65.0,
-        65.0
+        440.0,
+        330.0
       ],
       [
-        15.0,
-        65.0
+        -11.93,
+        337.79
       ]
     ],
     "lados_px": {
@@ -358,24 +692,24 @@
       "derecho": 0.0,
       "inferior": 0.0,
       "izquierdo": 0.0,
-      "ancho_medio": 694.8,
-      "alto_medio": 486.4
+      "ancho_medio": 617.8,
+      "alto_medio": 461.8
     },
     "escala": {
       "mm_por_px_x": 0.7086,
-      "mm_por_px_y": 0.7307,
-      "mm_por_px_media": 0.7196,
-      "px_por_mm_media": 1.39
+      "mm_por_px_y": 0.7544,
+      "mm_por_px_media": 0.7315,
+      "px_por_mm_media": 1.367
     },
-    "error_reproyeccion_px": 0.1919,
-    "error_reproyeccion_mm": 0.1393,
+    "error_reproyeccion_px": 0.0,
+    "error_reproyeccion_mm": 0.0,
     "validacion_distancia": null,
-    "fecha": "2026-11-11T19:34:16",
+    "fecha": "2026-12-02T18:17:35",
     "resolucion_calibracion": [
       1280,
       720
     ]
   },
   "valida": true,
-  "fecha_actualizacion": "2026-11-11T19:34:16"
+  "fecha_actualizacion": "2026-12-02T18:17:35"
 }

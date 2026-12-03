@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import urllib.request
 
 from abb_irc5 import IRC5ClientError, RobotClient
@@ -8,18 +9,13 @@ from robot_connection.safety_validator import SafetyValidationError, SafetyValid
 HOST = "127.0.0.1"
 PORT = 5001
 MODO = "SIMULATED"
-VEL = 50.0
-ZONA = "z10"
 
-DI = ["di_pieza_presente", "di_robot_listo", "di_pinza_abierta", "di_pinza_cerrada"]
-DO = ["do_valvula_aire", "do_pinza_actuar", "do_indicador_verde", "do_indicador_rojo"]
+DO = ["DQ0", "DQ1", "DQ2"]
 
-RUTA = [
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    [10.0, 0.0, 0.0, 0.0, 20.0, 0.0],
-    [10.0, 10.0, -10.0, 0.0, 25.0, 0.0],
-    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-]
+# Valores de salida: DQ0 siempre en 1; DQ1 y DQ2 configurables (0 o 1)
+DQ0_VALOR = 1
+DQ1_VALOR = 1
+DQ2_VALOR = 0
 
 
 def _get_json(url):
@@ -43,7 +39,7 @@ def conectar():
             pass
 
     robot = RobotClient(host=host, port=port, timeout=3.0, mode=modo)
-    di_ok = set(SafetyValidator.DEFAULT_ALLOWED_DI) | set(DI)
+    di_ok = set(SafetyValidator.DEFAULT_ALLOWED_DI)
     do_ok = set(SafetyValidator.DEFAULT_ALLOWED_DO) | set(DO)
     if proxy:
         try:
@@ -65,29 +61,24 @@ def conectar():
 def main():
     robot = conectar()
     try:
-        print("PING:", robot.ping().get("data"))
-        estado = robot.get_status().get("data")
-        print("Estado:", estado)
-
-        for sig in DI:
+        for sig, val in (("DQ0", 1), ("DQ2", DQ2_VALOR)):
             try:
-                print(f"DI {sig} = {robot.get_di(sig).get('data')}")
-            except (IRC5ClientError, SafetyValidationError) as e:
-                print(f"DI {sig} -> {e}")
-
-        for sig in DO:
-            try:
-                print(f"DO {sig} = {robot.get_do(sig).get('data')}")
+                res_do = robot.set_do(sig, int(val), physical_confirmed=True)
+                print(f"DO {sig} := {res_do.get('data')}")
             except (IRC5ClientError, SafetyValidationError) as e:
                 print(f"DO {sig} -> {e}")
 
-        if isinstance(estado, dict) and estado.get("ready_to_move") is False:
-            print("Bloqueado:", estado.get("blockers"))
-            return
-
-        res = robot.move_path(RUTA, speed=VEL, zone=ZONA, physical_confirmed=True)
-        print("Ruta:", res.get("data"))
-        print("Joints:", robot.get_joints().get("data"))
+        dq1_val = DQ1_VALOR
+        while True:
+            try:
+                res_do = robot.set_do("DQ1", dq1_val, physical_confirmed=True)
+                print(f"DO DQ1 := {res_do.get('data')}")
+            except (IRC5ClientError, SafetyValidationError) as e:
+                print(f"DO DQ1 -> {e}")
+            dq1_val = 0 if dq1_val else 1
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("Ciclo detenido por el usuario.")
     finally:
         robot.disconnect()
 

@@ -9,6 +9,7 @@ from flask_socketio import SocketIO, emit
 import numpy as np
 import os
 import json
+import time
 import zipfile
 import io
 from datetime import datetime
@@ -129,11 +130,26 @@ _irc5_fifo = collections.deque(maxlen=500)
 _irc5_eventos = _queue.Queue()
 
 def _speed_mm_s(speed_token, default=100.0):
-    """'v100' -> 100.0 ; 'vmax' u otros -> default."""
     if isinstance(speed_token, (int, float)):
         return float(speed_token)
-    m = _re.match(r"^\s*v(\d+(?:\.\d+)?)\s*$", str(speed_token or ""), _re.IGNORECASE)
-    return float(m.group(1)) if m else default
+    if isinstance(speed_token, (list, tuple)) and speed_token:
+        try:
+            return float(speed_token[0])
+        except (ValueError, TypeError):
+            return default
+    s = str(speed_token or "").strip()
+    if s.lower() == "vmax":
+        return default
+    m = _re.match(r"^v(\d+(?:\.\d+)?)$", s, _re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    m_arr = _re.match(r"^\[\s*(\d+(?:\.\d+)?)", s)
+    return float(m_arr.group(1)) if m_arr else default
+
+def _effective_rapid_speed_str(speed_token):
+    spd = min(_speed_mm_s(speed_token, 100.0), 100.0)
+    return f"v{spd:g}"
+
 
 def _irc5_worker():
     while True:
@@ -199,9 +215,12 @@ def encolar_movimiento_irc5(angulos, speed=100.0, secuencial=False):
         _irc5_cond.notify()
 
 _stream_en_curso = False
+_ultimo_solo_visual_ts = 0.0
 
 def _sync_desde_irc5(q):
-    if _stream_en_curso or estado_robot["robot_actual"] != "ABB_IRB_140" or len(q) != len(limites):
+    if _stream_en_curso or (time.perf_counter() - _ultimo_solo_visual_ts < 2.0):
+        return
+    if estado_robot["robot_actual"] != "ABB_IRB_140" or len(q) != len(limites):
         return
     ok, _ = validar_limites(q)
     if not ok or np.allclose(q, estado_robot["angulos"], atol=0.2):
@@ -353,7 +372,12 @@ def mover():
         
         estado_robot["angulos"] = angulos
         estado = calcular_estado(angulos)
-        encolar_movimiento_irc5(angulos)
+        if not data.get("solo_visual"):
+            speed = _speed_mm_s(data.get('speed'), 100.0)
+            encolar_movimiento_irc5(angulos, speed=speed)
+        else:
+            global _ultimo_solo_visual_ts
+            _ultimo_solo_visual_ts = time.perf_counter()
         
         socketio.emit('actualizacion_robot', {
             "angulos": angulos,
@@ -367,11 +391,13 @@ def mover():
 
 @app.route('/api/robot/home', methods=['POST'])
 def home():
+    data = request.get_json(silent=True) or {}
     n_articulaciones = robot["grados_libertad"]
     angulos_home = [0.0] * n_articulaciones
     estado_robot["angulos"] = angulos_home
     estado = calcular_estado(angulos_home)
-    encolar_movimiento_irc5(angulos_home)
+    speed = _speed_mm_s(data.get('speed'), 100.0)
+    encolar_movimiento_irc5(angulos_home, speed=speed)
     
     socketio.emit('actualizacion_robot', {
         "angulos": angulos_home,
@@ -802,7 +828,12 @@ def mover_robot_ws(data):
         
         estado_robot["angulos"] = angulos
         estado = calcular_estado(angulos)
-        encolar_movimiento_irc5(angulos)
+        if not data.get("solo_visual"):
+            speed = _speed_mm_s(data.get('speed'), 100.0)
+            encolar_movimiento_irc5(angulos, speed=speed)
+        else:
+            global _ultimo_solo_visual_ts
+            _ultimo_solo_visual_ts = time.perf_counter()
         
         socketio.emit('actualizacion_robot', {
             "angulos": angulos,
@@ -993,7 +1024,7 @@ def execute_rapid_stream(data):
                     if target_est.get('success'):
                         tpos = [target_est['posicion']['x'], target_est['posicion']['y'], target_est['posicion']['z']]
                         dist = float(np.linalg.norm(np.array(current_position) - np.array(tpos)))
-                    num_pasos = calcular_num_pasos_por_velocidad(movement.get('speed', 'v1000'), dist)
+                    num_pasos = calcular_num_pasos_por_velocidad(_effective_rapid_speed_str(movement.get('speed', 'v100')), dist)
                     trayectoria = interpolar_joints(current_joints, target_joints, num_pasos)
 
                     for j, joints in enumerate(trayectoria):
@@ -1059,7 +1090,7 @@ def execute_rapid_stream(data):
                     target_pos = movement['data']['position']
                     target_quat = movement['data']['quaternion']
                     dist = float(np.linalg.norm(np.array(current_position) - np.array(target_pos)))
-                    num_pasos = calcular_num_pasos_por_velocidad(movement.get('speed', 'v1000'), dist)
+                    num_pasos = calcular_num_pasos_por_velocidad(_effective_rapid_speed_str(movement.get('speed', 'v100')), dist)
 
                     ik = solve_ik_from_robtarget(target_pos, target_quat, limites, from_robotstudio=True, robot_id=estado_robot["robot_actual"])
                     if not ik.get('success'):
@@ -1136,7 +1167,7 @@ def execute_rapid_stream(data):
                     target_pos = movement['data']['position']
                     target_quat = movement['data']['quaternion']
                     dist = float(np.linalg.norm(np.array(current_position) - np.array(target_pos)))
-                    num_pasos = calcular_num_pasos_por_velocidad(movement.get('speed', 'v1000'), dist)
+                    num_pasos = calcular_num_pasos_por_velocidad(_effective_rapid_speed_str(movement.get('speed', 'v100')), dist)
 
                     trayectoria_cart = interpolar_lineal_cartesiano(
                         current_position, current_quaternion,
@@ -1219,7 +1250,7 @@ def execute_rapid_stream(data):
                 to_quat = movement['to_data']['quaternion']
 
                 dist = float(np.linalg.norm(np.array(current_position) - np.array(via_pos)) + np.linalg.norm(np.array(via_pos) - np.array(to_pos)))
-                num_pasos = calcular_num_pasos_por_velocidad(movement.get('speed', 'v1000'), dist)
+                num_pasos = calcular_num_pasos_por_velocidad(_effective_rapid_speed_str(movement.get('speed', 'v100')), dist)
 
                 trayectoria_cart = interpolar_circular(
                     current_position, current_quaternion,

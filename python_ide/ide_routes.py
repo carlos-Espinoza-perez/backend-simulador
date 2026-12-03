@@ -71,6 +71,11 @@ def is_lan_host(host: str) -> bool:
     return bool(h) and h not in _LOOPBACK_HOSTS and h != "0.0.0.0"
 
 def get_shared_robot_client() -> RobotClient:
+    if shared_robot_client.is_connected():
+        return shared_robot_client
+    for s in list(_sessions.values()):
+        if s.active_robot_client.is_connected():
+            return s.active_robot_client
     return shared_robot_client
 
 def log_robot_event(direction: str, payload: dict, latency_ms: float = None):
@@ -317,7 +322,7 @@ def run_script():
     session = get_current_session()
     data = request.get_json() or {}
     rel_path = data.get("path")
-    timeout = float(data.get("timeout", 60.0))
+    timeout = float(data.get("timeout", 300.0))
     if not rel_path:
         return jsonify({"success": False, "error": "Falta parametro 'path'"}), 400
 
@@ -336,6 +341,21 @@ def stop_script():
     data = request.get_json() or {}
     force = bool(data.get("force", False))
     res = session.runner.stop_script(force=force)
+    cli = session.active_robot_client
+    if cli.is_busy():
+        cli.abort_pending_command()
+        res["connection_reset"] = True
+    elif cli.is_connected():
+        try:
+            cli.stop()
+        except Exception:
+            pass
+    try:
+        from vision_calibracion import gestor_vision
+        if gestor_vision.activa and gestor_vision.modelo_activo == "ninguno":
+            gestor_vision.seleccionar_modelo("clasificador_celda_clip")
+    except Exception:
+        pass
     return jsonify(res)
 
 @ide_bp.route("/api/ide/script/status", methods=["GET"])
@@ -449,6 +469,8 @@ def connect_robot():
 @ide_bp.route("/api/connection/disconnect", methods=["POST"])
 def disconnect_robot():
     session = get_current_session()
+    if session.active_robot_client.is_busy():
+        session.active_robot_client.abort_pending_command()
     res = session.active_robot_client.disconnect()
     session.log_traffic("OUT", {"cmd": "DISCONNECT"})
     session.log_traffic("IN", res)
